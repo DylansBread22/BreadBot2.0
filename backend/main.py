@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 import numpy as np
 from fastapi import FastAPI, HTTPException, Depends, WebSocket, WebSocketDisconnect, Header
+from contextlib import asynccontextmanager
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'core'))
@@ -12,12 +13,16 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker,
 
 from core.engine import (get_all_open_eth_markets,
     get_orderbook, analyze_orderbook, build_combined_signal, multi_timeframe_summary,
-    get_market_target, seconds_to_close, load_settlement_model, settlement_model_probability)
+    get_market_target, seconds_to_close, load_settlement_model, settlement_model_probability,
+    scan_market, count_labeled_settlement_markets, get_history_summary,
+    save_market_snapshot, refresh_tracked_outcomes, add_indicators,
+    train_kalshi_settlement_model)
 from core.v8_features import order_flow_intelligence, entry_timing
 from core.prediction_worker import start_prediction_worker, get_prediction_snapshot
 from core.v7_features import (classify_regime, support_resistance, fetch_cross_asset_context,
     fetch_derivatives_context, fetch_eth_taker_flow, fetch_news_risk, risk_status)
 from core.flip_engine import detect_flip, resolve_direction
+from core.v8_features import learning_diagnostics
 
 DATABASE_URL=os.getenv('DATABASE_URL','sqlite:///./kalshi_web.db')
 if DATABASE_URL.startswith('sqlite'):
@@ -85,7 +90,21 @@ def current_user(authorization:Optional[str]=Header(None),s:Session=Depends(db))
 
 class AuthIn(BaseModel): email:str; password:str=Field(min_length=10,max_length=200)
 class PaperIn(BaseModel): ticker:str; side:str; contracts:int=Field(ge=1,le=1000); entry_price:float=Field(gt=0,lt=1)
-app=FastAPI(title='Kalshi ETH Trading Terminal API',version='1.0.0')
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Keep the market/model worker independent of HTTP request traffic.
+    STOP.clear()
+    start_prediction_worker(14,15,.55)
+    thread=threading.Thread(target=worker_loop,name='market-snapshot-worker',daemon=True)
+    thread.start()
+    app.state.market_thread=thread
+    try:
+        yield
+    finally:
+        STOP.set()
+        thread.join(timeout=10)
+
+app=FastAPI(title='Kalshi ETH Trading Terminal API',version='3.0.0',lifespan=lifespan)
 app.add_middleware(CORSMiddleware,allow_origins=os.getenv('CORS_ORIGINS','http://localhost:3000').split(','),allow_credentials=True,allow_methods=['*'],allow_headers=['*'])
 STATE={'snapshot':None,'status':'starting','error':None,'updated':None,'generation':0}
 LOCK=threading.RLock(); STOP=threading.Event(); HUB=None
@@ -116,6 +135,8 @@ def make_snapshot():
     candles=fitted['candles']; model=fitted['model']; three=fitted['three_class']; tfs=fitted['timeframes']
     markets=get_all_open_eth_markets()
     if not markets: raise RuntimeError('Kalshi returned no open ETH 15-minute markets.')
+    # Preserve the full open-market universe for the scanner; the first market
+    # remains the primary display contract as in the original migration.
     market=markets[0]
     book=get_orderbook(market.get('ticker',''))
     ob=analyze_orderbook(book) if book else {}
@@ -135,7 +156,54 @@ def make_snapshot():
     levels=support_resistance(candles); regime=classify_regime(candles)
     cross=cached('cross',20,fetch_cross_asset_context); derivatives=cached('derivatives',30,fetch_derivatives_context); news=cached('news',120,fetch_news_risk)
     feature=fitted.get('feature_snapshot') or candles.iloc[-1].to_dict()
-    settlement=load_settlement_model(); target=get_market_target(market)
+    settlement=load_settlement_model()
+    labeled_count=count_labeled_settlement_markets()
+    training_status={'status':'DISABLED'}
+    if os.getenv('AUTO_TRAIN_SETTLEMENT_MODEL','true').lower() in ('1','true','yes') and labeled_count>=250:
+        def _train_if_due():
+            incumbent=load_settlement_model()
+            trained_n=int(incumbent.get('markets',0)) if incumbent else 0
+            if incumbent and labeled_count < trained_n+50:
+                return {'status':'CURRENT','markets':trained_n}
+            try:
+                trained=train_kalshi_settlement_model(min_markets=250)
+                return {'status':'TRAINED','markets':trained.get('markets'),'test_brier':trained.get('test_brier')}
+            except Exception as exc:
+                return {'status':'REJECTED_OR_FAILED','error':str(exc)[:220]}
+        training_status=cached('settlement_auto_train',300,_train_if_due)
+        settlement=load_settlement_model() or settlement
+    elif os.getenv('AUTO_TRAIN_SETTLEMENT_MODEL','true').lower() in ('1','true','yes'):
+        training_status={'status':'COLLECTING_LABELS','labeled_markets':labeled_count,'minimum':250}
+    target=get_market_target(market)
+    # Restore the V9.4 contract-value scanner. Cache each contract scan to avoid
+    # repeatedly hitting Kalshi order-book endpoints on every dashboard tick.
+    scanner=[]; scanner_errors=[]
+    scan_markets=markets[:int(os.getenv('SCANNER_MAX_MARKETS','20'))]
+    for candidate_market in scan_markets:
+        ticker=str(candidate_market.get('ticker',''))
+        try:
+            row=cached('scan:'+ticker, max(30,int(os.getenv('SCANNER_CACHE_SECONDS','60'))),
+                lambda cm=candidate_market: scan_market(cm, model,
+                    confidence_floor=float(os.getenv('MIN_SETTLEMENT_CONFIDENCE','0.55')),
+                    gross_edge_floor=float(os.getenv('MIN_GROSS_EDGE','0.025')),
+                    max_spread=float(os.getenv('MAX_KALSHI_SPREAD','0.12')),
+                    min_seconds_to_close=int(os.getenv('MIN_SECONDS_TO_CLOSE','60')),
+                    min_depth=int(os.getenv('MIN_TOP5_DEPTH','0')),
+                    contracts=int(os.getenv('EV_CONTRACTS','1')),
+                    taker_rate=float(os.getenv('TAKER_FEE_RATE','0.07')),
+                    maker_rate=float(os.getenv('MAKER_FEE_RATE','0.0175')),
+                    liquidity=os.getenv('LIQUIDITY_ASSUMPTION','taker'),
+                    slippage=float(os.getenv('ESTIMATED_SLIPPAGE','0.01')),
+                    settlement_model_bundle=settlement, feature_values=feature))
+            scanner.append(row)
+            # Store contemporaneous features/quotes for future official-settlement labels.
+            cached('persist:'+ticker, 30, lambda r=row: save_market_snapshot(r, feature_snapshot=feature))
+        except Exception as exc:
+            scanner_errors.append({'ticker':ticker,'error':str(exc)[:180]})
+    cached('outcome_refresh', 60, lambda: refresh_tracked_outcomes(max_checks=20))
+    history_summary, history_outcomes=get_history_summary()
+    learning=learning_diagnostics()
+    scanner.sort(key=lambda x: x.get('best_net_ev') if x.get('best_net_ev') is not None else -1e9, reverse=True)
     context={'binance_spot':float(model['latest_price']),'target_price':target,'seconds_to_close':close,
       'yes_bid':ob.get('yes_bid'),'yes_ask':ob.get('yes_ask'),'no_ask':(1-ob['yes_bid']) if ob.get('yes_bid') is not None else None,
       'spread':ob.get('spread'),'yes_depth_5':ob.get('yes_depth_5'),'no_depth_5':ob.get('no_depth_5'),'depth_imbalance':ob.get('depth_imbalance')}
@@ -143,6 +211,17 @@ def make_snapshot():
     # Keep the full completed candle series for the frontend chart; no indicator calculations are rewritten.
     chart=candles.tail(240).copy()
     cols=[c for c in ['open_time','open','high','low','close','volume','ema9','ema21','ema50','ema200','bb_upper','bb_mid','bb_lower','macd','macd_signal','macd_hist','rsi','vwap'] if c in chart.columns]
+    chart_timeframes={'1m':chart[cols].to_dict(orient='records')}
+    # Resample the same completed Binance candles for chart context. Indicators
+    # are recalculated with the original engine's canonical indicator routine.
+    for label,rule in [('3m','3min'),('5m','5min'),('15m','15min'),('1h','1h')]:
+        try:
+            indexed=candles.set_index('open_time')
+            agg=indexed.resample(rule).agg({'open':'first','high':'max','low':'min','close':'last','volume':'sum','close_time':'last'}).dropna(subset=['open','high','low','close']).reset_index()
+            enriched=add_indicators(agg).tail(240)
+            chart_timeframes[label]=enriched[[c for c in cols if c in enriched.columns]].to_dict(orient='records')
+        except Exception:
+            chart_timeframes[label]=[]
     return clean({'direction':combined.get('directional_prediction'),'direction_probability':combined.get('direction_probability'),
       'p_up':three.get('p_up'),'p_down':three.get('p_down'),'p_flat':three.get('p_flat'),'three_class':three,
       'trade_status':combined.get('trade_status'),'trade_wait_reasons':combined.get('trade_wait_reasons',[]),
@@ -150,8 +229,24 @@ def make_snapshot():
       'kalshi_yes_percent':ob.get('yes_ask'),'kalshi_no_percent':ob.get('no_ask'),
       'target_price':target,'support':levels.get('support'),'resistance':levels.get('resistance'),
       'regime':regime,'timeframes':tfs,'flow':flow_intel,'timing':timing,'flip':flip,
-      'cross_asset':cross,'derivatives':derivatives,'news':news,'chart':chart[cols].to_dict(orient='records'),
-      'market_ticker':market.get('ticker'),'seconds_to_close':close,'model_updated':datetime.now(timezone.utc).isoformat()})
+      'cross_asset':cross,'derivatives':derivatives,'news':news,'chart':chart[cols].to_dict(orient='records'),'chart_timeframes':chart_timeframes,
+      'market_ticker':market.get('ticker'),'seconds_to_close':close,'model_updated':datetime.now(timezone.utc).isoformat(),
+      'open_market_count':len(markets),'market_scanner':scanner,'scanner_errors':scanner_errors,
+      'model_diagnostics':{k:model.get(k) for k in ('holdout_accuracy','holdout_balanced_accuracy','holdout_brier','coverage','train_samples','test_samples')},
+      'settlement_diagnostics':({'markets':settlement.get('markets'),'fit_markets':settlement.get('fit_markets'),
+          'calibration_markets':settlement.get('calibration_markets'),'test_markets':settlement.get('test_markets'),
+          'test_accuracy':settlement.get('test_accuracy'),'test_brier':settlement.get('test_brier'),
+          'test_log_loss':settlement.get('test_log_loss'),'validation_method':settlement.get('validation_method')} if settlement else None),
+      'labeled_settlement_markets':labeled_count,'settlement_training_status':training_status,
+      'learning_diagnostics':{k:v for k,v in learning.items() if k!='table'},
+      'settlement_history':{'snapshots':int(history_summary.get('n') or 0),'markets_observed':int(history_summary.get('markets') or 0),
+          'settled_yes_no':len(history_outcomes),'last_capture':history_summary.get('last_capture')},
+      'data_health':{'binance':'LIVE' if background.get('status')=='live' else background.get('status','UNKNOWN'),
+          'kalshi':'LIVE' if markets else 'UNAVAILABLE','cross_asset':'LIVE' if cross.get('available') else 'UNAVAILABLE',
+          'derivatives':'LIVE' if derivatives.get('available') else 'UNAVAILABLE',
+          'news':'LIVE' if news.get('available') else 'UNAVAILABLE',
+          'model_age_seconds':background.get('age_seconds'),'last_model_success':background.get('last_success'),
+          'settlement_model':'TRAINED' if settlement else 'NOT TRAINED'}})
 
 def worker_loop():
     while not STOP.is_set():
@@ -161,16 +256,13 @@ def worker_loop():
         except Exception as e:
             with LOCK: STATE.update(status='stale' if STATE['snapshot'] else 'unavailable',error=f'{type(e).__name__}: {str(e)[:300]}')
         STOP.wait(int(os.getenv('MARKET_REFRESH_SECONDS','20')))
-@app.on_event('startup')
-def start_worker():
-    start_prediction_worker(14,15,.55)
-    threading.Thread(target=worker_loop,name='market-snapshot-worker',daemon=True).start()
-@app.on_event('shutdown')
-def stop_worker(): STOP.set()
 @app.get('/health')
 def health(): return {'ok':True,'service':'kalshi-api','status':STATE['status']}
 @app.post('/auth/register')
 def register(data:AuthIn,s:Session=Depends(db)):
+    # Solo-test mode: allow only the first account until explicitly disabled.
+    if os.getenv('ALLOW_PUBLIC_REGISTRATION','false').lower() not in ('1','true','yes') and s.query(User).count() >= 1:
+        raise HTTPException(403,'Private testing is enabled. Public registration is disabled.')
     email=data.email.strip().lower()
     if '@' not in email: raise HTTPException(400,'Enter a valid email address')
     if s.query(User).filter_by(email=email).first(): raise HTTPException(409,'Account already exists')
@@ -202,12 +294,27 @@ def add_paper_trade(data:PaperIn,u:User=Depends(current_user),s:Session=Depends(
     return {'id':row.id,'status':'OPEN','mode':'SIMULATED_ONLY'}
 @app.websocket('/ws')
 async def websocket_endpoint(ws:WebSocket):
-    await ws.accept(); token=ws.query_params.get('token','')
+    token=ws.query_params.get('token','')
     try:
         uid=uid_from(token)
+        with SessionLocal() as session:
+            if session.get(User,uid) is None:
+                await ws.close(code=4401); return
+        await ws.accept()
+        last_generation=-1
+        last_heartbeat=0.0
         while True:
-            with LOCK: payload={'status':STATE['status'],'error':STATE['error'],'updated':STATE['updated'],'generation':STATE['generation'],'data':STATE['snapshot']}
-            await ws.send_json(clean(payload)); await asyncio.sleep(2)
-    except (WebSocketDisconnect,Exception):
-        try: await ws.close()
+            with LOCK:
+                payload={'status':STATE['status'],'error':STATE['error'],'updated':STATE['updated'],
+                         'generation':STATE['generation'],'data':STATE['snapshot']}
+            now=time.monotonic()
+            # Publish only changed snapshots; send a lightweight heartbeat every 15 seconds.
+            if payload['generation'] != last_generation or now-last_heartbeat >= 15:
+                await ws.send_json(clean(payload))
+                last_generation=payload['generation']; last_heartbeat=now
+            await asyncio.sleep(0.5)
+    except WebSocketDisconnect:
+        return
+    except Exception:
+        try: await ws.close(code=4401)
         except Exception: pass
