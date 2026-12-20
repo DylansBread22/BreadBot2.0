@@ -1,0 +1,11 @@
+.env
+node_modules/
+.next/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.db
+
+*.sqlite3
+*.joblib
+/data/
