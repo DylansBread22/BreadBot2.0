@@ -4,7 +4,7 @@ Research-only: no live order placement. All models use chronological splits.
 from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
-import json, sqlite3
+import json, sqlite3, os
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier, ExtraTreesClassifier, HistGradientBoostingClassifier, VotingClassifier
@@ -14,7 +14,9 @@ from sklearn.metrics import accuracy_score, balanced_accuracy_score, brier_score
 from sklearn.linear_model import LogisticRegression
 
 ROOT=Path(__file__).resolve().parent
-V8_DB=ROOT/'kalshi_eth_v8.sqlite3'
+DATA_DIR=Path(os.getenv('KALSHI_DATA_DIR',str(ROOT)))
+DATA_DIR.mkdir(parents=True,exist_ok=True)
+V8_DB=DATA_DIR/'kalshi_eth_v8.sqlite3'
 
 
 def _db():

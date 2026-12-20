@@ -2,12 +2,14 @@
 from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
-import sqlite3, xml.etree.ElementTree as ET
+import sqlite3, xml.etree.ElementTree as ET, os
 import numpy as np
 import pandas as pd
 import requests
 ROOT=Path(__file__).resolve().parent
-V7_DB=ROOT/'kalshi_eth_v7.sqlite3'
+DATA_DIR=Path(os.getenv('KALSHI_DATA_DIR',str(ROOT)))
+DATA_DIR.mkdir(parents=True,exist_ok=True)
+V7_DB=DATA_DIR/'kalshi_eth_v7.sqlite3'
 S=requests.Session(); S.headers.update({'User-Agent':'KalshiETH-V7-Research/7.0'})
 def _json(url,params=None,timeout=8):
  r=S.get(url,params=params,timeout=timeout); r.raise_for_status(); return r.json()

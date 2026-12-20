@@ -2,6 +2,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import time
 import json
+import os
 import joblib
 import requests
 import numpy as np
@@ -257,7 +258,9 @@ def fmt_price(v):
 import sqlite3
 from pathlib import Path
 
-DB_PATH = Path(__file__).with_name("kalshi_eth_history.sqlite3")
+DATA_DIR = Path(os.getenv('KALSHI_DATA_DIR', str(Path(__file__).resolve().parent)))
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+DB_PATH = DATA_DIR / 'kalshi_eth_history.sqlite3'
 
 
 def get_all_open_eth_markets(page_size=100, max_pages=10):
@@ -447,7 +450,7 @@ def get_history_summary(db_path=DB_PATH):
 # ---------------- Actual Kalshi settlement learning ----------------
 SETTLEMENT_FEATURES = FEATURES + ["target_distance_pct", "seconds_to_close", "yes_bid", "yes_ask",
     "no_ask", "spread", "yes_depth_5", "no_depth_5", "depth_imbalance"]
-SETTLEMENT_MODEL_PATH = Path(__file__).with_name("kalshi_settlement_model.joblib")
+SETTLEMENT_MODEL_PATH = DATA_DIR / 'kalshi_settlement_model.joblib'
 
 
 def _settlement_row(feature_values, market_row):
