@@ -1,0 +1,104 @@
+"""Background Binance candle/model worker for the Streamlit dashboard.
+
+Network I/O and CPU-heavy proxy fitting run outside Streamlit's script thread.
+The dashboard only reads an immutable snapshot, so a slow refresh cannot block
+normal widget rendering or trigger a spinner on every Streamlit rerun.
+"""
+from __future__ import annotations
+import threading
+import time
+from typing import Any
+
+from engine import get_eth_history, train_and_evaluate, multi_timeframe_summary, make_features
+from v8_features import three_class_prediction
+
+_LOCK = threading.RLock()
+_WAKE = threading.Event()
+_THREAD: threading.Thread | None = None
+_CONFIG: tuple[int, int, float] | None = None
+_STATE: dict[str, Any] = {
+    "status": "starting", "snapshot": None, "last_success": None,
+    "last_error": None, "busy": False, "generation": 0,
+}
+_POLL_SECONDS = 60
+
+
+def _worker() -> None:
+    global _CONFIG
+    last_fetch = 0.0
+    last_candle_key = None
+    while True:
+        _WAKE.wait(timeout=1.0)
+        _WAKE.clear()
+        now = time.time()
+        with _LOCK:
+            config = _CONFIG
+            existing = _STATE.get("snapshot")
+        if config is None:
+            continue
+        config_changed = existing is None or existing.get("config") != config
+        if not config_changed and now - last_fetch < _POLL_SECONDS:
+            continue
+        with _LOCK:
+            _STATE.update(status="refreshing" if existing else "loading initial data", busy=True)
+        try:
+            days, horizon, confidence = config
+            candles = get_eth_history(days)
+            candle_key = str(candles.close_time.iloc[-1])
+            # Refitting only when the completed candle changes (or settings change).
+            if config_changed or candle_key != last_candle_key or existing is None:
+                model = train_and_evaluate(candles, horizon, confidence)
+                three_class = three_class_prediction(candles, horizon)
+                timeframes = multi_timeframe_summary(candles)
+                feature_snapshot = make_features(candles).iloc[-1].to_dict()
+                snap = {
+                    "config": config, "candles": candles, "model": model,
+                    "three_class": three_class, "timeframes": timeframes,
+                    "feature_snapshot": feature_snapshot,
+                    "candle_key": candle_key,
+                }
+                with _LOCK:
+                    _STATE.update(snapshot=snap, last_success=time.time(),
+                                  last_error=None, status="live", generation=int(_STATE["generation"])+1)
+                last_candle_key = candle_key
+            else:
+                # Fresh download, same completed candle: update candles for chart
+                # freshness but reuse the fitted model/probabilities.
+                snap = dict(existing)
+                snap["candles"] = candles
+                with _LOCK:
+                    _STATE.update(snapshot=snap, last_success=time.time(), last_error=None, status="live")
+            last_fetch = time.time()
+        except Exception as exc:
+            with _LOCK:
+                _STATE.update(last_error=f"{type(exc).__name__}: {str(exc)[:260]}",
+                              status="stale data" if _STATE.get("snapshot") else "unavailable")
+            last_fetch = time.time()
+        finally:
+            with _LOCK:
+                _STATE["busy"] = False
+
+
+def start_prediction_worker(days: int, horizon: int, confidence: float) -> None:
+    """Start/reconfigure one process-wide worker without blocking the UI."""
+    global _THREAD, _CONFIG
+    config = (int(days), int(horizon), float(confidence))
+    with _LOCK:
+        if _CONFIG != config:
+            _CONFIG = config
+            _WAKE.set()
+        if _THREAD is None or not _THREAD.is_alive():
+            _THREAD = threading.Thread(target=_worker, name="binance-model-worker", daemon=True)
+            _THREAD.start()
+
+
+def get_prediction_snapshot() -> dict[str, Any]:
+    with _LOCK:
+        state = dict(_STATE)
+        # Snapshot values are replaced atomically and treated as read-only by UI.
+        state["snapshot"] = _STATE.get("snapshot")
+    if state.get("last_success"):
+        state["age_seconds"] = max(0.0, time.time() - state["last_success"])
+    else:
+        state["age_seconds"] = None
+    return state
