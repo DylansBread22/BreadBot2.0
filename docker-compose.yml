@@ -22,6 +22,10 @@ services:
       APP_SECRET: ${APP_SECRET:?Set APP_SECRET in .env}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
       MARKET_REFRESH_SECONDS: ${MARKET_REFRESH_SECONDS:-20}
+      KALSHI_DATA_DIR: /app/data
+      AUTO_TRAIN_SETTLEMENT_MODEL: ${AUTO_TRAIN_SETTLEMENT_MODEL:-true}
+      SCANNER_MAX_MARKETS: ${SCANNER_MAX_MARKETS:-20}
+    volumes: ["kalshi_engine_data:/app/data"]
     depends_on:
       db: {condition: service_healthy}
     ports: ["8000:8000"]
@@ -36,3 +40,4 @@ services:
     ports: ["3000:3000"]
 volumes:
   kalshi_db:
+  kalshi_engine_data:
