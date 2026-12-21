@@ -11,7 +11,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.impute import SimpleImputer
-from sklearn.metrics import accuracy_score, balanced_accuracy_score, brier_score_loss, precision_score, log_loss
+from sklearn.metrics import accuracy_score, balanced_accuracy_score, brier_score_loss, precision_score, recall_score, log_loss
 from sklearn.ensemble import RandomForestClassifier, ExtraTreesClassifier, HistGradientBoostingClassifier, VotingClassifier
 
 BINANCE_URLS = ["https://data-api.binance.vision/api/v3/klines", "https://api.binance.com/api/v3/klines"]
@@ -143,29 +143,74 @@ def make_features(df):
     x["hour_sin"], x["hour_cos"] = np.sin(2*np.pi*minute/1440), np.cos(2*np.pi*minute/1440)
     return x[FEATURES].replace([np.inf,-np.inf],np.nan)
 
-def build_training_set(df,horizon=15):
-    f=make_features(df); future=df.close.shift(-horizon)/df.close-1; floor=.00015
-    y=pd.Series(np.where(future>floor,1,np.where(future< -floor,0,np.nan)),index=df.index)
-    d=f.copy(); d["target"]=y; d["future_return"]=future
-    return d.dropna(subset=FEATURES+["target","future_return"])
+def build_training_set(df,horizon=15,neutral_band=0.00015,volatility_multiplier=0.35):
+    """Create direction labels with a volatility-aware neutral zone.
+
+    The threshold uses only information available at the prediction candle;
+    the future return is used exclusively as the label.
+    """
+    horizon=max(1,int(horizon))
+    f=make_features(df)
+    future=df.close.shift(-horizon)/df.close-1
+    realized_vol=np.log(df.close).diff().rolling(30,min_periods=15).std()
+    dynamic_band=np.maximum(float(neutral_band), realized_vol*np.sqrt(horizon)*float(volatility_multiplier))
+    y=pd.Series(np.where(future>dynamic_band,1,np.where(future < -dynamic_band,0,np.nan)),index=df.index)
+    d=f.copy(); d["target"]=y; d["future_return"]=future; d["label_band"]=dynamic_band
+    return d.dropna(subset=FEATURES+["target","future_return","label_band"])
+
+def _binary_reliability(probs, actual, bins=5):
+    edges=np.linspace(0.0,1.0,bins+1); rows=[]; ece=0.0
+    for i in range(bins):
+        mask=(probs>=edges[i]) & ((probs<edges[i+1]) if i<bins-1 else (probs<=edges[i+1]))
+        if mask.any():
+            conf=float(probs[mask].mean()); observed=float(actual[mask].mean()); count=int(mask.sum())
+            ece += count/len(probs)*abs(observed-conf)
+            rows.append({"bin":f"{edges[i]:.1f}-{edges[i+1]:.1f}","count":count,
+                         "mean_probability_up":conf,"observed_up_rate":observed})
+    return float(ece),rows
 
 def train_and_evaluate(df,horizon=15,confidence=.60):
-    data=build_training_set(df,horizon)
-    if len(data)<800 or data.target.nunique()<2: raise ValueError(f"Not enough usable training examples ({len(data)}).")
-    split=int(len(df)*.8); train=data[data.index<max(0,split-horizon)]; test=data[data.index>=split]
-    if len(train)<500 or len(test)<100 or train.target.nunique()<2: raise ValueError("Insufficient samples after chronological holdout.")
-    model=Pipeline([("scale",StandardScaler()),("logit",LogisticRegression(C=.25,max_iter=1500,class_weight="balanced"))])
-    model.fit(train[FEATURES],train.target.astype(int)); probs=model.predict_proba(test[FEATURES])[:,1]
+    """Purged chronological fit/calibration/locked-test evaluation.
+
+    Each adjacent partition is separated by at least `horizon` observations so
+    labels whose future windows cross a boundary cannot leak across partitions.
+    """
+    horizon=max(1,int(horizon)); data=build_training_set(df,horizon)
+    if len(data)<900 or data.target.nunique()<2: raise ValueError(f"Not enough usable training examples ({len(data)}); 900+ are required for purged calibration.")
+    n=len(data); fit_end=int(n*.60); cal_end=int(n*.80)
+    fit=data.iloc[:max(0,fit_end-horizon)]
+    cal=data.iloc[fit_end:max(fit_end,cal_end-horizon)]
+    test=data.iloc[cal_end:]
+    if len(fit)<500 or len(cal)<100 or len(test)<100 or any(x.target.nunique()<2 for x in (fit,cal,test)):
+        raise ValueError("Insufficient samples/classes after purged chronological fit, calibration and locked-test partitions.")
+    base=Pipeline([("scale",StandardScaler()),("logit",LogisticRegression(C=.25,max_iter=1500,class_weight="balanced"))])
+    base.fit(fit[FEATURES],fit.target.astype(int))
+    # Platt calibration is fit on a later, disjoint block; test remains untouched.
+    cal_raw=np.clip(base.predict_proba(cal[FEATURES])[:,1],1e-5,1-1e-5)
+    cal_logits=np.log(cal_raw/(1-cal_raw)).reshape(-1,1)
+    calibrator=LogisticRegression(C=1e6,max_iter=1200).fit(cal_logits,cal.target.astype(int))
+    raw_test=np.clip(base.predict_proba(test[FEATURES])[:,1],1e-5,1-1e-5)
+    test_logits=np.log(raw_test/(1-raw_test)).reshape(-1,1)
+    probs=calibrator.predict_proba(test_logits)[:,1]
     pred=(probs>=.5).astype(int); actual=test.target.astype(int).to_numpy()
     active=(probs>=confidence)|(probs<=1-confidence)
+    ece,reliability=_binary_reliability(probs,actual)
     cur=make_features(df).iloc[[-1]][FEATURES]
     if cur.isna().any(axis=None): raise ValueError("Latest candle lacks complete features.")
-    p=float(model.predict_proba(cur)[0,1])
+    raw_latest=float(np.clip(base.predict_proba(cur)[0,1],1e-5,1-1e-5))
+    latest_logit=np.log(raw_latest/(1-raw_latest)).reshape(1,-1)
+    p=float(calibrator.predict_proba(latest_logit)[0,1])
     return {"p_up":p,"signal":"UP" if p>=confidence else "DOWN" if p<=1-confidence else "NO TRADE",
-      "n_samples":len(data),"train_samples":len(train),"test_samples":len(test),
+      "n_samples":len(data),"train_samples":len(fit),"calibration_samples":len(cal),"test_samples":len(test),
       "holdout_accuracy":accuracy_score(actual,pred),"holdout_balanced_accuracy":balanced_accuracy_score(actual,pred),
-      "holdout_brier":brier_score_loss(actual,probs),"coverage":active.mean(),
-      "selective_accuracy":accuracy_score(actual[active],pred[active]) if active.any() else np.nan,
+      "holdout_up_precision":precision_score(actual,pred,pos_label=1,zero_division=0),
+      "holdout_up_recall":recall_score(actual,pred,pos_label=1,zero_division=0),
+      "holdout_down_precision":precision_score(actual,pred,pos_label=0,zero_division=0),
+      "holdout_down_recall":recall_score(actual,pred,pos_label=0,zero_division=0),
+      "holdout_up_samples":int((actual==1).sum()),"holdout_down_samples":int((actual==0).sum()),
+      "holdout_brier":brier_score_loss(actual,probs),"holdout_log_loss":log_loss(actual,probs,labels=[0,1]),
+      "holdout_ece":ece,"reliability_bins":reliability,"validation_method":"purged chronological 60/20/20 fit-calibration-locked-test",
+      "coverage":active.mean(),"selective_accuracy":accuracy_score(actual[active],pred[active]) if active.any() else np.nan,
       "latest_candle":df.iloc[-1].close_time,"latest_price":float(df.iloc[-1].close),
       "rsi":float(df.iloc[-1].rsi),"ema9":float(df.iloc[-1].ema9),"ema21":float(df.iloc[-1].ema21),
       "ema50":float(df.iloc[-1].ema50),"ema200":float(df.iloc[-1].ema200),

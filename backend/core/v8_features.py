@@ -45,7 +45,7 @@ def three_class_prediction(candles, horizon=15, neutral_band=0.00025):
     if len(data)<600 or data.target.nunique()<3:
         return {'available':False,'reason':f'Need 600+ examples containing all 3 classes; found {len(data)} rows / {data.target.nunique()} classes.'}
     n=len(data); fit_end=int(n*.65); cal_end=int(n*.82)
-    fit=data.iloc[:max(0,fit_end-int(horizon))]; cal=data.iloc[fit_end:cal_end]; test=data.iloc[cal_end:]
+    fit=data.iloc[:max(0,fit_end-int(horizon))]; cal=data.iloc[fit_end:max(fit_end,cal_end-int(horizon))]; test=data.iloc[cal_end:]
     if len(fit)<350 or len(cal)<60 or len(test)<80 or any(x.target.nunique()<3 for x in (fit,cal,test)):
         return {'available':False,'reason':'Insufficient representation of all 3 classes across chronological fit, calibration and test blocks.'}
     model=Pipeline([('impute',SimpleImputer(strategy='median',add_indicator=True)),
@@ -100,6 +100,7 @@ def three_class_prediction(candles, horizon=15, neutral_band=0.00025):
       'test_accuracy':float(accuracy_score(actual,pred)),'test_balanced_accuracy':float(balanced_accuracy_score(actual,pred)),
       'test_log_loss':float(log_loss(actual,probs,labels=[0,1,2])), 'test_multiclass_brier':multiclass_brier,
       'test_ece':float(ece),'reliability_bins':reliability,'regime_metrics':regime_metrics,
+      'validation_method':'purged chronological fit/calibration/locked-test with horizon embargoes',
       'regime_volatility_cutoff':vol_cut,'test_samples':int(len(test)),
       'train_samples':int(len(fit)),'calibration_samples':int(len(cal)),
       'model':'RF + ExtraTrees + HistGradientBoosting soft-vote + multinomial calibration',
