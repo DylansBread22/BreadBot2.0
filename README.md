@@ -1,8 +1,17 @@
-# Kalshi ETH Professional V3 — Render web migration
+# Kalshi ETH Professional V3.1 — accuracy-first Render web migration
 
 This V3 build extends the supplied Render V2 website while preserving the supplied V9.4 Python prediction modules. It is a research and simulated-trading system; it does not place live Kalshi orders.
 
-## V3 changes
+## V3.1 accuracy-first changes
+
+- Replaces the directional model's single uncalibrated 80/20 holdout with a purged chronological 60/20/20 fit/calibration/locked-test design. Adjacent partitions are separated by the forecast horizon to reduce overlapping-label leakage.
+- Calibrates the binary UP probability on a separate later calibration block (Platt/logistic calibration); the locked test block is not used for fitting or calibration.
+- Uses a volatility-aware neutral label band so tiny moves during quiet periods and larger noise during volatile periods are less likely to be mislabeled as meaningful direction.
+- Adds holdout log loss, expected calibration error (ECE), reliability bins and fit/calibration/test sample counts to backend diagnostics and the existing dashboard.
+- Adds the same horizon embargo between fit, calibration and locked-test blocks in the three-class UP/DOWN/FLAT model.
+- Preserves the existing website, authentication, account-scoped paper-trade records, SQLite journals, settlement model, scanner and historical-data storage paths.
+
+## V3.0 retained functionality
 
 - Restores the V9.4 open-contract scanner with YES/NO quotes, a separately trained Kalshi YES settlement probability, estimated fee/slippage-adjusted EV, liquidity and time-to-close gates.
 - Persists contemporaneous contract quotes and feature snapshots, then periodically rechecks tracked markets for official Kalshi settlement outcomes.
@@ -36,6 +45,9 @@ The backend uses environment variables for scanner/risk assumptions. Defaults ar
 - Full local Docker stack: copy `.env.example` to `.env`, replace all example secrets, then run `docker compose up --build`.
 
 ## Validation and limitations
+
+- Directional validation now uses a separate calibration block and a horizon-sized embargo between partitions. The locked test metrics are still historical diagnostics, not a guarantee of live performance.
+- The volatility-aware binary label threshold changes which future moves count as UP/DOWN; compare future model versions on the same locked time ranges before judging improvements.
 
 - Backend smoke tests: `cd backend && python -m pytest -q`.
 - Live Binance/Kalshi endpoints and third-party RSS/futures feeds require outbound network access and can rate-limit or fail. Missing/stale feeds are displayed as unavailable; they must not be treated as neutral confirmation.
