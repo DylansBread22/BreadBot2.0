@@ -19,6 +19,7 @@ from core.engine import (get_all_open_eth_markets,
     train_kalshi_settlement_model)
 from core.v8_features import order_flow_intelligence, entry_timing
 from core.prediction_worker import start_prediction_worker, get_prediction_snapshot
+from core.kalshi_settlement_feed import start_feed, stop_feed, get_feed_snapshot
 from core.v7_features import (classify_regime, support_resistance, fetch_cross_asset_context,
     fetch_derivatives_context, fetch_eth_taker_flow, fetch_news_risk, risk_status)
 from core.flip_engine import detect_flip, resolve_direction
@@ -95,6 +96,9 @@ async def lifespan(app: FastAPI):
     # Keep the market/model worker independent of HTTP request traffic.
     STOP.clear()
     start_prediction_worker(14,15,.55)
+    # Optional official benchmark collector. It remains disabled until Render
+    # secrets are configured; missing/stale feed never falls back to Binance.
+    start_feed()
     thread=threading.Thread(target=worker_loop,name='market-snapshot-worker',daemon=True)
     thread.start()
     app.state.market_thread=thread
@@ -102,6 +106,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         STOP.set()
+        stop_feed()
         thread.join(timeout=10)
 
 app=FastAPI(title='Kalshi ETH Trading Terminal API',version='3.0.0',lifespan=lifespan)
@@ -226,7 +231,9 @@ def make_snapshot():
             chart_timeframes[label]=enriched[[c for c in cols if c in enriched.columns]].to_dict(orient='records')
         except Exception:
             chart_timeframes[label]=[]
-    return clean({'direction':combined.get('directional_prediction'),'direction_probability':combined.get('direction_probability'),
+    settlement_feed = get_feed_snapshot()
+    return clean({'settlement_feed': settlement_feed,
+      'direction':combined.get('directional_prediction'),'direction_probability':combined.get('direction_probability'),
       'p_up':three.get('p_up'),'p_down':three.get('p_down'),'p_flat':three.get('p_flat'),'three_class':three,
       'direction_source':resolved.get('source'),'direction_reason':resolved.get('reason'),
       'directional_margin':resolved.get('directional_margin'),
@@ -252,7 +259,8 @@ def make_snapshot():
           'derivatives':'LIVE' if derivatives.get('available') else 'UNAVAILABLE',
           'news':'LIVE' if news.get('available') else 'UNAVAILABLE',
           'model_age_seconds':background.get('age_seconds'),'last_model_success':background.get('last_success'),
-          'settlement_model':'TRAINED' if settlement else 'NOT TRAINED'}})
+          'settlement_model':'TRAINED' if settlement else 'NOT TRAINED',
+          'cfbenchmarks':'LIVE' if settlement_feed.get('status') == 'live' else settlement_feed.get('status','unavailable')}})
 
 def worker_loop():
     while not STOP.is_set():

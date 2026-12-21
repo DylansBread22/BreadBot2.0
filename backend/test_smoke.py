@@ -79,3 +79,56 @@ def test_direction_resolver_handles_invalid_probabilities_safely():
     result = resolve_direction({'available': True, 'p_up': None, 'p_down': 0.4, 'p_flat': 0.6})
     assert result['direction'] == 'NEUTRAL'
     assert result['abstain'] is True
+
+
+def test_cfbenchmarks_parser_accepts_only_valid_eth_ticks():
+    import json
+    from core.kalshi_settlement_feed import _parse_value_message
+    message = {
+        "type": "cfbenchmarks_value",
+        "sending_ts_ms": 1710000001000,
+        "msg": {
+            "index_id": "ETHUSD_RTI", "received_at": 1710000000500,
+            "data": json.dumps({"type": "value", "id": "ETHUSD_RTI", "time": 1710000000000, "value": "3500.25"}),
+            "avg_60s_data": {"value": "3500.10", "window_size": 59},
+            "last_60s_windowed_average_15min": {"value": "3500.20", "window_size": 42},
+        },
+    }
+    parsed = _parse_value_message(message)
+    assert parsed["value"] == 3500.25
+    assert parsed["avg_60s"] == 3500.10
+    assert parsed["closing_window_average"] == 3500.20
+    message["msg"]["index_id"] = "BRTI"
+    assert _parse_value_message(message) is None
+
+
+def test_cfbenchmarks_ed25519_handshake_signature(monkeypatch):
+    import base64
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from core.kalshi_settlement_feed import signed_headers
+    key = Ed25519PrivateKey.generate()
+    pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                            serialization.NoEncryption()).decode()
+    monkeypatch.setenv("KALSHI_API_KEY_ID", "test-key-id")
+    monkeypatch.setenv("KALSHI_PRIVATE_KEY_PEM", pem)
+    headers = signed_headers(timestamp_ms=123456789)
+    signature = base64.b64decode(headers["KALSHI-ACCESS-SIGNATURE"])
+    key.public_key().verify(signature, b"123456789GET/trade-api/ws/v2")
+    assert headers["KALSHI-ACCESS-KEY"] == "test-key-id"
+
+
+def test_cfbenchmarks_window_average_uses_exclusive_start_inclusive_end(tmp_path, monkeypatch):
+    from core import kalshi_settlement_feed as feed
+    monkeypatch.setattr(feed, "DB_PATH", tmp_path / "ticks.sqlite3")
+    conn = feed._db()
+    conn.executemany("INSERT INTO cfbenchmarks_ticks VALUES(?,?,?,?,?)", [
+        (1000, 1100, "ETHUSD_RTI", 100.0, "{}"),
+        (2000, 2100, "ETHUSD_RTI", 102.0, "{}"),
+        (3000, 3100, "ETHUSD_RTI", 104.0, "{}"),
+    ])
+    conn.commit(); conn.close()
+    result = feed.get_window_average(1000, 3000, min_samples=2)
+    assert result["available"] is True
+    assert result["sample_count"] == 2
+    assert result["average"] == 103.0
