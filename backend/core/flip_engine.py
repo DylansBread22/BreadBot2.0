@@ -104,20 +104,56 @@ def update_flip_history(history, result, limit=30):
     return history[-limit:]
 
 
-def resolve_direction(probabilities, fallback_direction="NEUTRAL", minimum_probability=0.50):
-    """Keep displayed direction and its probability mathematically consistent.
+def resolve_direction(probabilities, fallback_direction="NEUTRAL", minimum_directional_margin=0.08):
+    """Choose a directional bias from calibrated DOWN/FLAT/UP probabilities.
 
-    Abstains when the calibrated three-class proxy has no directional class at
-    or above the threshold; it never converts a weak probability into a call.
+    FLAT wins when it is the most likely class. Otherwise UP/DOWN may be shown
+    as the leading directional bias when it leads the opposite direction by
+    the configured margin. A sub-50% class probability is not automatically
+    NEUTRAL because the remaining probability may belong to FLAT. Trade entry
+    remains independently gated by entry_timing and the existing risk checks.
     """
-    if not (probabilities or {}).get("available"):
-        return {"direction": fallback_direction if fallback_direction in ("UP", "DOWN") else "NEUTRAL",
-                "probability": None, "source": "combined signal", "abstain": fallback_direction not in ("UP", "DOWN")}
-    p_up = float(probabilities.get("p_up", 0.0) or 0.0)
-    p_down = float(probabilities.get("p_down", 0.0) or 0.0)
-    if p_up >= p_down and p_up >= minimum_probability:
-        return {"direction": "UP", "probability": p_up, "source": "calibrated three-class proxy", "abstain": False}
-    if p_down > p_up and p_down >= minimum_probability:
-        return {"direction": "DOWN", "probability": p_down, "source": "calibrated three-class proxy", "abstain": False}
-    return {"direction": "NEUTRAL", "probability": max(p_up, p_down),
-            "source": "calibrated three-class proxy", "abstain": True}
+    probs = probabilities or {}
+    if not probs.get("available"):
+        direction = fallback_direction if fallback_direction in ("UP", "DOWN") else "NEUTRAL"
+        return {"direction": direction, "probability": None,
+                "source": "combined signal", "abstain": direction == "NEUTRAL",
+                "reason": "Three-class model unavailable; using combined-signal fallback." if direction != "NEUTRAL"
+                         else "Three-class model unavailable and no directional fallback exists."}
+
+    try:
+        p_up = float(probs.get("p_up"))
+        p_down = float(probs.get("p_down"))
+        p_flat = float(probs.get("p_flat"))
+    except (TypeError, ValueError):
+        p_up = p_down = p_flat = float("nan")
+
+    values = (p_down, p_flat, p_up)
+    if not all(np.isfinite(v) and 0.0 <= v <= 1.0 for v in values):
+        return {"direction": "NEUTRAL", "probability": None,
+                "source": "calibrated three-class proxy", "abstain": True,
+                "reason": "Invalid or incomplete three-class probabilities; abstaining."}
+    total = sum(values)
+    if total <= 0:
+        return {"direction": "NEUTRAL", "probability": None,
+                "source": "calibrated three-class proxy", "abstain": True,
+                "reason": "Three-class probabilities sum to zero; abstaining."}
+    p_down, p_flat, p_up = (v / total for v in values)
+
+    if p_flat >= max(p_up, p_down):
+        return {"direction": "NEUTRAL", "probability": p_flat,
+                "source": "calibrated three-class proxy", "abstain": True,
+                "reason": "FLAT is the model's highest-probability class."}
+
+    margin = abs(p_up - p_down)
+    if margin < float(minimum_directional_margin):
+        return {"direction": "NEUTRAL", "probability": max(p_up, p_down),
+                "source": "calibrated three-class proxy", "abstain": True,
+                "reason": f"UP/DOWN probabilities are too close ({margin:.1%} directional gap; {minimum_directional_margin:.1%} required)."}
+
+    direction = "UP" if p_up > p_down else "DOWN"
+    probability = p_up if direction == "UP" else p_down
+    return {"direction": direction, "probability": probability,
+            "source": "calibrated three-class proxy", "abstain": False,
+            "reason": f"{direction} is the leading directional class by {margin:.1%}; FLAT probability is {p_flat:.1%}.",
+            "directional_margin": margin}
