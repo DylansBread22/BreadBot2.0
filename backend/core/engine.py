@@ -262,7 +262,10 @@ def analyze_orderbook(book):
     yes=_levels(book,"yes"); no=_levels(book,"no")
     yb=yes[0][0] if yes else np.nan; nb=no[0][0] if no else np.nan
     # A NO bid at n implies YES ask at 1-n.
+    # Binary contract asks are derived from the opposite-side best bid:
+    # YES ask = 1 - best NO bid; NO ask = 1 - best YES bid.
     ya=1-nb if np.isfinite(nb) else np.nan
+    na=1-yb if np.isfinite(yb) else np.nan
     spread=ya-yb if np.isfinite(ya) and np.isfinite(yb) else np.nan
     ydepth=sum(s for _,s in yes[:5]); ndepth=sum(s for _,s in no[:5])
     imbalance=(ydepth-ndepth)/(ydepth+ndepth) if ydepth+ndepth else np.nan
@@ -278,7 +281,7 @@ def analyze_orderbook(book):
     microprice=((ya*ydepth)+(yb*ndepth))/total if total and np.isfinite(ya) and np.isfinite(yb) else np.nan
     top_yes=yes[0][1] if yes else 0.0; top_no=no[0][1] if no else 0.0
     top_imbalance=(top_yes-top_no)/(top_yes+top_no) if top_yes+top_no else np.nan
-    return {"yes_bid":yb,"yes_ask":ya,"mid":mid,"spread":spread,"yes_depth_5":ydepth,"no_depth_5":ndepth,
+    return {"yes_bid":yb,"yes_ask":ya,"no_bid":nb,"no_ask":na,"mid":mid,"spread":spread,"yes_depth_5":ydepth,"no_depth_5":ndepth,
             "depth_imbalance":imbalance,"weighted_depth_imbalance":weighted_imbalance,
             "top_level_imbalance":top_imbalance,"microprice":microprice,"yes_levels":yes,"no_levels":no}
 
@@ -643,12 +646,12 @@ def scan_market(market, model, confidence_floor=0.55, gross_edge_floor=0.025,
     book = get_orderbook(ticker)
     ob = analyze_orderbook(book)
     yb, ya, spread = ob["yes_bid"], ob["yes_ask"], ob["spread"]
-    na = 1.0-yb if np.isfinite(yb) else np.nan
+    na = ob.get("no_ask", np.nan)
     # Use a separately trained YES-settlement model; never substitute Binance P(UP).
     if settlement_model_bundle is not None and feature_values is not None:
         target_for_model = get_market_target(market)
         model_context = {"binance_spot": float(model["latest_price"]), "target_price": target_for_model,
-            "seconds_to_close": seconds_to_close(market), "yes_bid": yb, "yes_ask": ya, "no_ask": (1.0-yb if np.isfinite(yb) else np.nan),
+            "seconds_to_close": seconds_to_close(market), "yes_bid": yb, "yes_ask": ya, "no_ask": na,
             "spread": spread, "yes_depth_5": ob["yes_depth_5"], "no_depth_5": ob["no_depth_5"],
             "depth_imbalance": ob["depth_imbalance"]}
         settlement_probability = settlement_model_probability(settlement_model_bundle, feature_values, model_context)

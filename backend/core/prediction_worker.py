@@ -7,9 +7,12 @@ normal widget rendering or trigger a spinner on every Streamlit rerun.
 from __future__ import annotations
 import threading
 import time
+import os
+from pathlib import Path
 from typing import Any
+import joblib
 
-from engine import get_eth_history, train_and_evaluate, multi_timeframe_summary, make_features
+from engine import DATA_DIR, get_eth_history, train_and_evaluate, multi_timeframe_summary, make_features
 from v8_features import three_class_prediction
 
 _LOCK = threading.RLock()
@@ -21,6 +24,45 @@ _STATE: dict[str, Any] = {
     "last_error": None, "busy": False, "generation": 0,
 }
 _POLL_SECONDS = 60
+_SNAPSHOT_PATH = Path(os.getenv("KALSHI_SNAPSHOT_PATH", str(DATA_DIR / "prediction_snapshot.joblib")))
+_SNAPSHOT_MAX_AGE_SECONDS = max(300, int(os.getenv("SNAPSHOT_MAX_AGE_SECONDS", "43200")))
+
+
+def _load_cached_snapshot() -> None:
+    """Restore a recent last-good model snapshot for fast dashboard warm start."""
+    try:
+        if not _SNAPSHOT_PATH.is_file():
+            return
+        payload = joblib.load(_SNAPSHOT_PATH)
+        if not isinstance(payload, dict) or not isinstance(payload.get("snapshot"), dict):
+            return
+        saved_at = float(payload.get("saved_at", 0))
+        age = max(0.0, time.time() - saved_at)
+        if age > _SNAPSHOT_MAX_AGE_SECONDS:
+            return
+        snap = payload["snapshot"]
+        with _LOCK:
+            _STATE.update(snapshot=snap, last_success=saved_at, last_error=None,
+                          status="cached", busy=False,
+                          generation=int(_STATE.get("generation", 0)) + 1)
+    except Exception as exc:
+        with _LOCK:
+            _STATE["last_error"] = f"Cached snapshot could not be restored: {type(exc).__name__}: {str(exc)[:180]}"
+
+
+def _persist_snapshot(snapshot: dict[str, Any]) -> None:
+    """Write last-good snapshot atomically; failed writes never damage prior cache."""
+    try:
+        _SNAPSHOT_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp = _SNAPSHOT_PATH.with_suffix(_SNAPSHOT_PATH.suffix + ".tmp")
+        joblib.dump({"saved_at": time.time(), "snapshot": snapshot}, tmp, compress=3)
+        os.replace(tmp, _SNAPSHOT_PATH)
+    except Exception as exc:
+        with _LOCK:
+            _STATE["last_error"] = f"Snapshot cache write failed: {type(exc).__name__}: {str(exc)[:180]}"
+
+
+_load_cached_snapshot()
 
 
 def _worker() -> None:
@@ -57,6 +99,7 @@ def _worker() -> None:
                     "feature_snapshot": feature_snapshot,
                     "candle_key": candle_key,
                 }
+                _persist_snapshot(snap)
                 with _LOCK:
                     _STATE.update(snapshot=snap, last_success=time.time(),
                                   last_error=None, status="live", generation=int(_STATE["generation"])+1)
@@ -66,6 +109,7 @@ def _worker() -> None:
                 # freshness but reuse the fitted model/probabilities.
                 snap = dict(existing)
                 snap["candles"] = candles
+                _persist_snapshot(snap)
                 with _LOCK:
                     _STATE.update(snapshot=snap, last_success=time.time(), last_error=None, status="live")
             last_fetch = time.time()
