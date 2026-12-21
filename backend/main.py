@@ -141,7 +141,7 @@ def make_snapshot():
     book=get_orderbook(market.get('ticker',''))
     ob=analyze_orderbook(book) if book else {}
     combined=build_combined_signal(model,market,book,tfs)
-    resolved=resolve_direction(three,combined.get('directional_prediction'),.50)
+    resolved=resolve_direction(three,combined.get('directional_prediction'))
     combined['directional_prediction']=resolved['direction']; combined['direction_probability']=resolved['probability']
     if resolved['abstain']: combined['trade_status']='WAIT'
     close=seconds_to_close(market)
@@ -153,6 +153,10 @@ def make_snapshot():
     if flip.get('confirmed') and flip.get('candidate') in ('UP','DOWN'):
         combined['directional_prediction']=flip['candidate']; combined['trade_status']='WAIT'
         combined['direction_probability']=three.get('p_up' if flip['candidate']=='UP' else 'p_down')
+        resolved = {**resolved, 'direction': flip['candidate'],
+                    'probability': combined['direction_probability'],
+                    'source': 'confirmed reversal overlay',
+                    'reason': f"Confirmed reversal checks overrode the base directional bias to {flip['candidate']}; trade remains WAIT."}
     levels=support_resistance(candles); regime=classify_regime(candles)
     cross=cached('cross',20,fetch_cross_asset_context); derivatives=cached('derivatives',30,fetch_derivatives_context); news=cached('news',120,fetch_news_risk)
     feature=fitted.get('feature_snapshot') or candles.iloc[-1].to_dict()
@@ -224,6 +228,8 @@ def make_snapshot():
             chart_timeframes[label]=[]
     return clean({'direction':combined.get('directional_prediction'),'direction_probability':combined.get('direction_probability'),
       'p_up':three.get('p_up'),'p_down':three.get('p_down'),'p_flat':three.get('p_flat'),'three_class':three,
+      'direction_source':resolved.get('source'),'direction_reason':resolved.get('reason'),
+      'directional_margin':resolved.get('directional_margin'),
       'trade_status':combined.get('trade_status'),'trade_wait_reasons':combined.get('trade_wait_reasons',[]),
       'combined':combined,'model':model,'market':market,'orderbook':ob,'kalshi_p_yes':p_yes,
       'kalshi_yes_percent':ob.get('yes_ask'),'kalshi_no_percent':ob.get('no_ask'),
