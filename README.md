@@ -1,6 +1,14 @@
-# Kalshi ETH Professional V3.1 — accuracy-first Render web migration
+# Kalshi ETH Professional V3.2 — accuracy and reliability upgrade
 
 This V3 build extends the supplied Render V2 website while preserving the supplied V9.4 Python prediction modules. It is a research and simulated-trading system; it does not place live Kalshi orders.
+
+## V3.2 reliability changes
+
+- Corrects Kalshi binary order-book quote mapping: YES ask is derived from the best NO bid, and NO ask is derived from the best YES bid. Both sides are now included in the normalized order-book payload and downstream settlement/scanner context.
+- Adds atomic last-good background model snapshot persistence using Joblib. A recent snapshot (12-hour default maximum age) is restored at backend startup while fresh Binance history and model training continue.
+- Snapshot cache location follows `KALSHI_SNAPSHOT_PATH` when set; otherwise it is stored under `KALSHI_DATA_DIR` as `prediction_snapshot.joblib`. A Render persistent disk is required for cache survival across restarts/redeploys.
+- Preserves the full 14-day historical training window; startup is accelerated through cache restoration rather than reducing model history or skipping validation.
+- Adds order-book regression tests for fixed-point quote derivation and incomplete-side behavior.
 
 ## V3.1 accuracy-first changes
 
@@ -27,7 +35,7 @@ This V3 build extends the supplied Render V2 website while preserving the suppli
 1. Keep the existing frontend and backend services and their current public URLs. Deploy this ZIP's project files to the same GitHub repository, preserving any service-specific settings already working.
 2. Set backend `APP_SECRET` to a newly generated random secret of at least 32 characters. Keep it private.
 3. Keep `DATABASE_URL` pointed at your existing managed PostgreSQL database. Do not replace it with SQLite for production.
-4. Attach a **persistent disk to the backend Render service**, mounted at `/var/data`, and set `KALSHI_DATA_DIR=/var/data`. Without this, settlement snapshots, journals and the trained settlement model artifact may be lost on redeploy/restart.
+4. Attach a **persistent disk to the backend Render service**, mounted at `/var/data`, and set `KALSHI_DATA_DIR=/var/data`. This retains settlement journals, the trained settlement model artifact, and the V3.2 last-good prediction snapshot across restarts/redeploys. Without persistent storage, the prediction cache is only best-effort and may be lost.
 5. Set `CORS_ORIGINS` to the exact public frontend origin, and set the frontend build variable `NEXT_PUBLIC_API_URL` to the public backend HTTPS URL.
 6. Keep `ALLOW_PUBLIC_REGISTRATION=false` during private testing. Keep real-money order placement disabled.
 7. Confirm the backend health endpoint, log in, then wait for fresh Binance/Kalshi snapshots. A healthy HTTP service does not by itself prove that all market data sources are live.
@@ -44,6 +52,12 @@ The backend uses environment variables for scanner/risk assumptions. Defaults ar
 - Frontend: from `frontend/`, run `npm install`, set `NEXT_PUBLIC_API_URL`, then `npm run dev`.
 - Full local Docker stack: copy `.env.example` to `.env`, replace all example secrets, then run `docker compose up --build`.
 
+## V3.2 startup cache settings
+
+- `SNAPSHOT_MAX_AGE_SECONDS` defaults to `43200` (12 hours). Older snapshots are ignored rather than presented as current.
+- `KALSHI_SNAPSHOT_PATH` optionally overrides the snapshot file location; keep it on the same persistent disk as `KALSHI_DATA_DIR`.
+- Cached predictions are a temporary startup display/recovery aid, not a substitute for fresh market data. The engine still refreshes the full historical candle set and refits on a new completed candle.
+
 ## Validation and limitations
 
 - Directional validation now uses a separate calibration block and a horizon-sized embargo between partitions. The locked test metrics are still historical diagnostics, not a guarantee of live performance.
@@ -56,3 +70,7 @@ The backend uses environment variables for scanner/risk assumptions. Defaults ar
 - Directional accuracy, Brier score and expected value must be assessed on genuinely out-of-sample settled outcomes. No accuracy or profitability is guaranteed.
 - Paper trading remains simulated only. The web account paper-trade ticket is an account-scoped manual journal; do not interpret it as an exchange fill.
 - The source V9.4 `app.py` Streamlit interface is retained as a reference only and is not part of the web runtime.
+
+## Data preservation during upgrade
+
+The V3.2 source archive intentionally excludes the runtime `backend/kalshi_web.db` file so it cannot overwrite a deployment's SQLite account database during a repository update. Keep your existing `DATABASE_URL` and database service unchanged. If you use SQLite rather than PostgreSQL, back up the live database before deployment and keep it on persistent storage; do not replace it with a database file from a ZIP archive.
