@@ -82,3 +82,33 @@ The backend uses environment variables for scanner/risk assumptions. Defaults ar
 ## Data preservation during upgrade
 
 The V3.3 source archive intentionally excludes the runtime `backend/kalshi_web.db` file so it cannot overwrite a deployment's SQLite account database during a repository update. Keep your existing `DATABASE_URL` and database service unchanged. If you use SQLite rather than PostgreSQL, back up the live database before deployment and keep it on persistent storage; do not replace it with a database file from a ZIP archive.
+
+
+## V3.4.0-alpha1 — official benchmark feed foundation
+
+This is an incremental backend foundation release, not the completed settlement-first upgrade. It adds:
+
+- Kalshi authenticated WebSocket handshake signing for Ed25519 and RSA PEM keys.
+- A read-only subscription to the authenticated `cfbenchmarks_value` channel for `ETHUSD_RTI`.
+- Feed schema/instrument/value/timestamp validation, duplicate/out-of-order rejection, stale status, and bounded exponential reconnect backoff.
+- A local SQLite journal of official CF Benchmarks observations and a strict `(start, end]` averaging helper for contract windows.
+- Feed health in the API snapshot and a safe `unconfigured` state when Render secrets are absent.
+- No order-placement code and no fallback that labels Binance spot as official settlement data.
+
+### V3.4 status and limitations
+
+The V3.4 primary prediction has **not** been switched to settlement-first in this alpha release. The current trained settlement model still uses the V3.3 feature set, which includes Binance spot-to-target distance. The new CF Benchmarks collector is an independently validated data foundation only. The next implementation stage must load the exact live KXETH15M contract rules/metadata, prove opening and closing benchmark windows are fully observed or historically retrievable, construct settlement-aligned training labels/features, and validate the new model out of sample. Until that work passes, the existing prediction remains the legacy proxy/directional output and must not be represented as an official settlement prediction.
+
+### Render environment variables
+
+After deploying this alpha backend, add these only to the **backend Render service**:
+
+- `KALSHI_API_KEY_ID`: the API Key ID.
+- `KALSHI_PRIVATE_KEY_PEM`: the full PEM private key contents, stored as a secret.
+- `CFB_STALE_SECONDS`: optional; defaults to 8.
+
+Do not put either credential in GitHub, the frontend service, screenshots, or chat. Keep the API key read-only if Kalshi offers a scope selection for it; this release performs no trading actions. The app does not report a live feed until it has received and validated a fresh `ETHUSD_RTI` value.
+
+### Validation
+
+Run `cd backend && python -m pytest -q`. Tests cover the existing smoke suite, feed payload validation, Ed25519 signature verification, and exact averaging-window boundary behavior. A passing local test suite does not prove Render credentials, account entitlements, or the live WebSocket connection; verify those from backend health/snapshot diagnostics after deployment.
