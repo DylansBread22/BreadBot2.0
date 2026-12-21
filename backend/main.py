@@ -232,7 +232,7 @@ def make_snapshot():
       'cross_asset':cross,'derivatives':derivatives,'news':news,'chart':chart[cols].to_dict(orient='records'),'chart_timeframes':chart_timeframes,
       'market_ticker':market.get('ticker'),'seconds_to_close':close,'model_updated':datetime.now(timezone.utc).isoformat(),
       'open_market_count':len(markets),'market_scanner':scanner,'scanner_errors':scanner_errors,
-      'model_diagnostics':{k:model.get(k) for k in ('holdout_accuracy','holdout_balanced_accuracy','holdout_brier','coverage','train_samples','test_samples')},
+      'model_diagnostics':{k:model.get(k) for k in ('holdout_accuracy','holdout_balanced_accuracy','holdout_up_precision','holdout_up_recall','holdout_down_precision','holdout_down_recall','holdout_up_samples','holdout_down_samples','holdout_brier','holdout_log_loss','holdout_ece','reliability_bins','validation_method','coverage','train_samples','calibration_samples','test_samples')},
       'settlement_diagnostics':({'markets':settlement.get('markets'),'fit_markets':settlement.get('fit_markets'),
           'calibration_markets':settlement.get('calibration_markets'),'test_markets':settlement.get('test_markets'),
           'test_accuracy':settlement.get('test_accuracy'),'test_brier':settlement.get('test_brier'),
