@@ -131,7 +131,7 @@ def make_snapshot():
     background=get_prediction_snapshot()
     fitted=background.get('snapshot')
     if fitted is None:
-        raise RuntimeError(background.get('last_error') or 'V9.4 background model is preparing its first snapshot.')
+        raise RuntimeError(background.get('last_error') or 'Background model is preparing its first snapshot; no recent cached snapshot is available.')
     candles=fitted['candles']; model=fitted['model']; three=fitted['three_class']; tfs=fitted['timeframes']
     markets=get_all_open_eth_markets()
     if not markets: raise RuntimeError('Kalshi returned no open ETH 15-minute markets.')
@@ -205,7 +205,7 @@ def make_snapshot():
     learning=learning_diagnostics()
     scanner.sort(key=lambda x: x.get('best_net_ev') if x.get('best_net_ev') is not None else -1e9, reverse=True)
     context={'binance_spot':float(model['latest_price']),'target_price':target,'seconds_to_close':close,
-      'yes_bid':ob.get('yes_bid'),'yes_ask':ob.get('yes_ask'),'no_ask':(1-ob['yes_bid']) if ob.get('yes_bid') is not None else None,
+      'yes_bid':ob.get('yes_bid'),'yes_ask':ob.get('yes_ask'),'no_bid':ob.get('no_bid'),'no_ask':ob.get('no_ask'),
       'spread':ob.get('spread'),'yes_depth_5':ob.get('yes_depth_5'),'no_depth_5':ob.get('no_depth_5'),'depth_imbalance':ob.get('depth_imbalance')}
     p_yes=settlement_model_probability(settlement,feature,context) if settlement else np.nan
     # Keep the full completed candle series for the frontend chart; no indicator calculations are rewritten.
@@ -241,7 +241,7 @@ def make_snapshot():
       'learning_diagnostics':{k:v for k,v in learning.items() if k!='table'},
       'settlement_history':{'snapshots':int(history_summary.get('n') or 0),'markets_observed':int(history_summary.get('markets') or 0),
           'settled_yes_no':len(history_outcomes),'last_capture':history_summary.get('last_capture')},
-      'data_health':{'binance':'LIVE' if background.get('status')=='live' else background.get('status','UNKNOWN'),
+      'data_health':{'binance':'LIVE' if background.get('status')=='live' else ('CACHED / REFRESHING' if background.get('status')=='cached' else background.get('status','UNKNOWN')),
           'kalshi':'LIVE' if markets else 'UNAVAILABLE','cross_asset':'LIVE' if cross.get('available') else 'UNAVAILABLE',
           'derivatives':'LIVE' if derivatives.get('available') else 'UNAVAILABLE',
           'news':'LIVE' if news.get('available') else 'UNAVAILABLE',
