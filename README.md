@@ -1,6 +1,14 @@
-# Kalshi ETH Professional V3.2 — accuracy and reliability upgrade
+# Kalshi ETH Professional V3.3 — three-class direction clarity and reliability
 
 This V3 build extends the supplied Render V2 website while preserving the supplied V9.4 Python prediction modules. It is a research and simulated-trading system; it does not place live Kalshi orders.
+
+## V3.3 direction clarity changes
+
+- Corrects the directional resolver so a directional class can be the leading bias even when its calibrated probability is below 50%; the remaining probability mass may belong to FLAT rather than the opposite direction.
+- NEUTRAL is retained when FLAT is the highest-probability class, when UP/DOWN are within an 8-percentage-point directional gap, or when the three-class probabilities are invalid or unavailable.
+- Keeps the directional bias separate from trade authorization: entry timing and existing trade/risk gates can still show WAIT even when the leading bias is UP or DOWN.
+- Exposes UP, DOWN and FLAT probabilities, directional gap, and the resolver's explanation in the existing dashboard diagnostics.
+- Adds regression tests for sub-50% directional leaders, FLAT leaders, close UP/DOWN probabilities and invalid model outputs.
 
 ## V3.2 reliability changes
 
@@ -35,7 +43,7 @@ This V3 build extends the supplied Render V2 website while preserving the suppli
 1. Keep the existing frontend and backend services and their current public URLs. Deploy this ZIP's project files to the same GitHub repository, preserving any service-specific settings already working.
 2. Set backend `APP_SECRET` to a newly generated random secret of at least 32 characters. Keep it private.
 3. Keep `DATABASE_URL` pointed at your existing managed PostgreSQL database. Do not replace it with SQLite for production.
-4. Attach a **persistent disk to the backend Render service**, mounted at `/var/data`, and set `KALSHI_DATA_DIR=/var/data`. This retains settlement journals, the trained settlement model artifact, and the V3.2 last-good prediction snapshot across restarts/redeploys. Without persistent storage, the prediction cache is only best-effort and may be lost.
+4. Attach a **persistent disk to the backend Render service**, mounted at `/var/data`, and set `KALSHI_DATA_DIR=/var/data`. This retains settlement journals, the trained settlement model artifact, and the last-good prediction snapshot across restarts/redeploys. Without persistent storage, the prediction cache is only best-effort and may be lost.
 5. Set `CORS_ORIGINS` to the exact public frontend origin, and set the frontend build variable `NEXT_PUBLIC_API_URL` to the public backend HTTPS URL.
 6. Keep `ALLOW_PUBLIC_REGISTRATION=false` during private testing. Keep real-money order placement disabled.
 7. Confirm the backend health endpoint, log in, then wait for fresh Binance/Kalshi snapshots. A healthy HTTP service does not by itself prove that all market data sources are live.
@@ -52,7 +60,7 @@ The backend uses environment variables for scanner/risk assumptions. Defaults ar
 - Frontend: from `frontend/`, run `npm install`, set `NEXT_PUBLIC_API_URL`, then `npm run dev`.
 - Full local Docker stack: copy `.env.example` to `.env`, replace all example secrets, then run `docker compose up --build`.
 
-## V3.2 startup cache settings
+## Startup cache settings
 
 - `SNAPSHOT_MAX_AGE_SECONDS` defaults to `43200` (12 hours). Older snapshots are ignored rather than presented as current.
 - `KALSHI_SNAPSHOT_PATH` optionally overrides the snapshot file location; keep it on the same persistent disk as `KALSHI_DATA_DIR`.
@@ -73,4 +81,4 @@ The backend uses environment variables for scanner/risk assumptions. Defaults ar
 
 ## Data preservation during upgrade
 
-The V3.2 source archive intentionally excludes the runtime `backend/kalshi_web.db` file so it cannot overwrite a deployment's SQLite account database during a repository update. Keep your existing `DATABASE_URL` and database service unchanged. If you use SQLite rather than PostgreSQL, back up the live database before deployment and keep it on persistent storage; do not replace it with a database file from a ZIP archive.
+The V3.3 source archive intentionally excludes the runtime `backend/kalshi_web.db` file so it cannot overwrite a deployment's SQLite account database during a repository update. Keep your existing `DATABASE_URL` and database service unchanged. If you use SQLite rather than PostgreSQL, back up the live database before deployment and keep it on persistent storage; do not replace it with a database file from a ZIP archive.
