@@ -118,7 +118,7 @@ def test_cfbenchmarks_ed25519_handshake_signature(monkeypatch):
     assert headers["KALSHI-ACCESS-KEY"] == "test-key-id"
 
 
-def test_cfbenchmarks_window_average_uses_exclusive_start_inclusive_end(tmp_path, monkeypatch):
+def test_cfbenchmarks_window_average_uses_pre_boundary_sixty_second_interval(tmp_path, monkeypatch):
     from core import kalshi_settlement_feed as feed
     monkeypatch.setattr(feed, "DB_PATH", tmp_path / "ticks.sqlite3")
     conn = feed._db()
@@ -131,4 +131,29 @@ def test_cfbenchmarks_window_average_uses_exclusive_start_inclusive_end(tmp_path
     result = feed.get_window_average(1000, 3000, min_samples=2)
     assert result["available"] is True
     assert result["sample_count"] == 2
-    assert result["average"] == 103.0
+    assert result["average"] == 101.0
+    assert result["window_start_ts_ms_inclusive"] == 1000
+    assert result["window_end_ts_ms_exclusive"] == 3000
+
+
+def test_official_market_bounds_are_exactly_15_minutes():
+    from core.official_settlement import market_bounds
+    result = market_bounds({"ticker":"KXETH15M-26DEC211000-00", "close_time":"2026-12-21T15:15:00Z", "open_time":"2026-12-21T15:00:00Z"})
+    assert result is not None
+    assert result[1] - result[0] == 900_000
+    assert market_bounds({"ticker":"KXETH15M-bad", "close_time":"not-a-time"}) is None
+
+
+def test_official_market_bounds_can_use_fixed_series_duration():
+    from core.official_settlement import market_bounds
+    result = market_bounds({"ticker":"KXETH15M-26DEC211000-00", "close_time":"2026-12-21T15:15:00Z"})
+    assert result is not None
+    assert result[1] - result[0] == 900_000
+
+
+def test_official_features_require_complete_opening_window(monkeypatch):
+    from core import official_settlement as official
+    monkeypatch.setattr(official, "get_window_average", lambda *a, **k: {"available":False,"sample_count":12})
+    result = official.build_official_features({"ticker":"KXETH15M-test", "close_time":"2026-12-21T15:15:00Z", "open_time":"2026-12-21T15:00:00Z"}, now_ms=1797865500000)
+    assert result["available"] is False
+    assert "opening 60-second" in result["reason"]

@@ -13,13 +13,14 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker,
 
 from core.engine import (get_all_open_eth_markets,
     get_orderbook, analyze_orderbook, build_combined_signal, multi_timeframe_summary,
-    get_market_target, seconds_to_close, load_settlement_model, settlement_model_probability,
-    scan_market, count_labeled_settlement_markets, get_history_summary,
-    save_market_snapshot, refresh_tracked_outcomes, add_indicators,
-    train_kalshi_settlement_model)
+    get_market_target, seconds_to_close, scan_market, get_history_summary,
+    save_market_snapshot, refresh_tracked_outcomes, add_indicators)
 from core.v8_features import order_flow_intelligence, entry_timing
 from core.prediction_worker import start_prediction_worker, get_prediction_snapshot
 from core.kalshi_settlement_feed import start_feed, stop_feed, get_feed_snapshot
+from core.official_settlement import (build_official_features, save_official_snapshot,
+    count_official_labeled_markets, load_official_model, predict_official_probability,
+    train_official_model, official_history_summary)
 from core.v7_features import (classify_regime, support_resistance, fetch_cross_asset_context,
     fetch_derivatives_context, fetch_eth_taker_flow, fetch_news_risk, risk_status)
 from core.flip_engine import detect_flip, resolve_direction
@@ -165,34 +166,44 @@ def make_snapshot():
     levels=support_resistance(candles); regime=classify_regime(candles)
     cross=cached('cross',20,fetch_cross_asset_context); derivatives=cached('derivatives',30,fetch_derivatives_context); news=cached('news',120,fetch_news_risk)
     feature=fitted.get('feature_snapshot') or candles.iloc[-1].to_dict()
-    settlement=load_settlement_model()
-    labeled_count=count_labeled_settlement_markets()
+    # Settlement-first model: only CF Benchmarks-derived features and official
+    # Kalshi KXETH15M outcomes are eligible. The legacy Binance proxy model is
+    # deliberately not used to populate Kalshi P(YES).
+    cached('outcome_refresh', 60, lambda: refresh_tracked_outcomes(max_checks=30))
+    settlement=load_official_model()
+    labeled_count=count_official_labeled_markets()
     training_status={'status':'DISABLED'}
-    if os.getenv('AUTO_TRAIN_SETTLEMENT_MODEL','true').lower() in ('1','true','yes') and labeled_count>=250:
-        def _train_if_due():
-            incumbent=load_settlement_model()
+    if os.getenv('AUTO_TRAIN_OFFICIAL_SETTLEMENT_MODEL','true').lower() in ('1','true','yes') and labeled_count>=250:
+        def _train_official_if_due():
+            incumbent=load_official_model()
             trained_n=int(incumbent.get('markets',0)) if incumbent else 0
             if incumbent and labeled_count < trained_n+50:
                 return {'status':'CURRENT','markets':trained_n}
             try:
-                trained=train_kalshi_settlement_model(min_markets=250)
-                return {'status':'TRAINED','markets':trained.get('markets'),'test_brier':trained.get('test_brier')}
+                return {'status':'TRAINED', **train_official_model(min_markets=250)}
             except Exception as exc:
                 return {'status':'REJECTED_OR_FAILED','error':str(exc)[:220]}
-        training_status=cached('settlement_auto_train',300,_train_if_due)
-        settlement=load_settlement_model() or settlement
-    elif os.getenv('AUTO_TRAIN_SETTLEMENT_MODEL','true').lower() in ('1','true','yes'):
-        training_status={'status':'COLLECTING_LABELS','labeled_markets':labeled_count,'minimum':250}
+        training_status=cached('official_settlement_auto_train',300,_train_official_if_due)
+        settlement=load_official_model() or settlement
+    elif os.getenv('AUTO_TRAIN_OFFICIAL_SETTLEMENT_MODEL','true').lower() in ('1','true','yes'):
+        training_status={'status':'COLLECTING_OFFICIAL_LABELS','labeled_markets':labeled_count,'minimum':250}
     target=get_market_target(market)
-    # Restore the V9.4 contract-value scanner. Cache each contract scan to avoid
-    # repeatedly hitting Kalshi order-book endpoints on every dashboard tick.
-    scanner=[]; scanner_errors=[]
+    # Scan with a settlement probability only when the official CF model is validated.
+    # The legacy Binance-feature settlement learner is intentionally not eligible.
+    scanner=[]; scanner_errors=[]; official_contexts={}
     scan_markets=markets[:int(os.getenv('SCANNER_MAX_MARKETS','20'))]
     for candidate_market in scan_markets:
         ticker=str(candidate_market.get('ticker',''))
         try:
-            row=cached('scan:'+ticker, max(30,int(os.getenv('SCANNER_CACHE_SECONDS','60'))),
-                lambda cm=candidate_market: scan_market(cm, model,
+            official_context=cached('official_features:'+ticker, 5,
+                lambda cm=candidate_market: build_official_features(cm))
+            official_contexts[ticker]=official_context
+            if official_context.get('available'):
+                cached('official_persist:'+ticker, 15,
+                    lambda cm=candidate_market, oc=official_context: save_official_snapshot(cm, oc))
+            official_p_yes=predict_official_probability(settlement, official_context)
+            row=cached('scan:'+ticker, max(15,int(os.getenv('SCANNER_CACHE_SECONDS','20'))),
+                lambda cm=candidate_market, py=official_p_yes: scan_market(cm, model,
                     confidence_floor=float(os.getenv('MIN_SETTLEMENT_CONFIDENCE','0.55')),
                     gross_edge_floor=float(os.getenv('MIN_GROSS_EDGE','0.025')),
                     max_spread=float(os.getenv('MAX_KALSHI_SPREAD','0.12')),
@@ -203,20 +214,37 @@ def make_snapshot():
                     maker_rate=float(os.getenv('MAKER_FEE_RATE','0.0175')),
                     liquidity=os.getenv('LIQUIDITY_ASSUMPTION','taker'),
                     slippage=float(os.getenv('ESTIMATED_SLIPPAGE','0.01')),
-                    settlement_model_bundle=settlement, feature_values=feature))
+                    settlement_probability=py, settlement_model_bundle=None, feature_values=None))
             scanner.append(row)
-            # Store contemporaneous features/quotes for future official-settlement labels.
-            cached('persist:'+ticker, 30, lambda r=row: save_market_snapshot(r, feature_snapshot=feature))
+            # Keep the former Binance proxy journal for historical diagnostics only.
+            legacy_row={**row, 'model_p_yes':None, 'model_confidence':None,
+                        'yes_net_ev':None, 'no_net_ev':None, 'candidate':'LEGACY JOURNAL ONLY'}
+            cached('legacy_persist:'+ticker, 30,
+                lambda r=legacy_row: save_market_snapshot(r, feature_snapshot=feature))
         except Exception as exc:
             scanner_errors.append({'ticker':ticker,'error':str(exc)[:180]})
-    cached('outcome_refresh', 60, lambda: refresh_tracked_outcomes(max_checks=20))
     history_summary, history_outcomes=get_history_summary()
     learning=learning_diagnostics()
     scanner.sort(key=lambda x: x.get('best_net_ev') if x.get('best_net_ev') is not None else -1e9, reverse=True)
     context={'binance_spot':float(model['latest_price']),'target_price':target,'seconds_to_close':close,
       'yes_bid':ob.get('yes_bid'),'yes_ask':ob.get('yes_ask'),'no_bid':ob.get('no_bid'),'no_ask':ob.get('no_ask'),
       'spread':ob.get('spread'),'yes_depth_5':ob.get('yes_depth_5'),'no_depth_5':ob.get('no_depth_5'),'depth_imbalance':ob.get('depth_imbalance')}
-    p_yes=settlement_model_probability(settlement,feature,context) if settlement else np.nan
+    primary_official_context=official_contexts.get(str(market.get('ticker','')), {'available':False,'reason':'No official benchmark context available.'})
+    p_yes=predict_official_probability(settlement, primary_official_context)
+    primary_scan=next((r for r in scanner if r.get('ticker')==market.get('ticker')), None)
+    # The displayed trade gate must never authorize a Kalshi contract from the
+    # Binance directional proxy alone. Require the validated official model,
+    # scanner EV/liquidity checks, and the existing entry-timing gates.
+    if p_yes is None:
+        combined['trade_status']='WAIT'
+        combined.setdefault('trade_wait_reasons', []).append(
+            'Official CF settlement probability is unavailable; directional proxy is informational only.')
+    elif not primary_scan or primary_scan.get('candidate') not in ('YES','NO'):
+        combined['trade_status']='WAIT'
+        reason=(primary_scan or {}).get('reasons') or 'Official settlement scanner has no validated candidate.'
+        combined.setdefault('trade_wait_reasons', []).append(str(reason))
+    elif combined.get('trade_status') == 'DIRECTION CONFIRMED':
+        combined['trade_status']=f"PAPER CANDIDATE: {primary_scan['candidate']}"
     # Keep the full completed candle series for the frontend chart; no indicator calculations are rewritten.
     chart=candles.tail(240).copy()
     cols=[c for c in ['open_time','open','high','low','close','volume','ema9','ema21','ema50','ema200','bb_upper','bb_mid','bb_lower','macd','macd_signal','macd_hist','rsi','vwap'] if c in chart.columns]
@@ -244,22 +272,19 @@ def make_snapshot():
       'regime':regime,'timeframes':tfs,'flow':flow_intel,'timing':timing,'flip':flip,
       'cross_asset':cross,'derivatives':derivatives,'news':news,'chart':chart[cols].to_dict(orient='records'),'chart_timeframes':chart_timeframes,
       'market_ticker':market.get('ticker'),'seconds_to_close':close,'model_updated':datetime.now(timezone.utc).isoformat(),
+      'official_settlement':primary_official_context,
       'open_market_count':len(markets),'market_scanner':scanner,'scanner_errors':scanner_errors,
       'model_diagnostics':{k:model.get(k) for k in ('holdout_accuracy','holdout_balanced_accuracy','holdout_up_precision','holdout_up_recall','holdout_down_precision','holdout_down_recall','holdout_up_samples','holdout_down_samples','holdout_brier','holdout_log_loss','holdout_ece','reliability_bins','validation_method','coverage','train_samples','calibration_samples','test_samples')},
-      'settlement_diagnostics':({'markets':settlement.get('markets'),'fit_markets':settlement.get('fit_markets'),
-          'calibration_markets':settlement.get('calibration_markets'),'test_markets':settlement.get('test_markets'),
-          'test_accuracy':settlement.get('test_accuracy'),'test_brier':settlement.get('test_brier'),
-          'test_log_loss':settlement.get('test_log_loss'),'validation_method':settlement.get('validation_method')} if settlement else None),
+      'settlement_diagnostics':({k:settlement.get(k) for k in ('markets','fit_markets','calibration_markets','test_markets','test_accuracy','test_balanced_accuracy','test_brier','test_log_loss','baseline_brier','baseline_log_loss','validation_method')} if settlement else None),
       'labeled_settlement_markets':labeled_count,'settlement_training_status':training_status,
       'learning_diagnostics':{k:v for k,v in learning.items() if k!='table'},
-      'settlement_history':{'snapshots':int(history_summary.get('n') or 0),'markets_observed':int(history_summary.get('markets') or 0),
-          'settled_yes_no':len(history_outcomes),'last_capture':history_summary.get('last_capture')},
+      'settlement_history':{**official_history_summary(), 'settled_yes_no':labeled_count},
       'data_health':{'binance':'LIVE' if background.get('status')=='live' else ('CACHED / REFRESHING' if background.get('status')=='cached' else background.get('status','UNKNOWN')),
           'kalshi':'LIVE' if markets else 'UNAVAILABLE','cross_asset':'LIVE' if cross.get('available') else 'UNAVAILABLE',
           'derivatives':'LIVE' if derivatives.get('available') else 'UNAVAILABLE',
           'news':'LIVE' if news.get('available') else 'UNAVAILABLE',
           'model_age_seconds':background.get('age_seconds'),'last_model_success':background.get('last_success'),
-          'settlement_model':'TRAINED' if settlement else 'NOT TRAINED',
+          'settlement_model':'OFFICIAL CF MODEL TRAINED' if settlement else 'COLLECTING OFFICIAL CF DATA',
           'cfbenchmarks':'LIVE' if settlement_feed.get('status') == 'live' else settlement_feed.get('status','unavailable')}})
 
 def worker_loop():
