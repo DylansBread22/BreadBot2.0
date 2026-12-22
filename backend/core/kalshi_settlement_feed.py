@@ -158,13 +158,17 @@ def _accept_tick(tick: dict[str, Any]) -> bool:
 
 
 def get_window_average(start_ts_ms: int, end_ts_ms: int, min_samples: int = 1) -> dict[str, Any]:
-    """Average source ticks in the CF window (start, end], never proxy prices."""
+    """Average source ticks in the CF interval [start, end), never proxy prices.
+
+    The endpoint is exclusive because KXETH15M asks for the 60 seconds before
+    the boundary, not a tick at the boundary itself.
+    """
     if end_ts_ms <= start_ts_ms:
         return {"available": False, "reason": "Invalid settlement window boundaries."}
     conn = _db()
     try:
         rows = conn.execute(
-            "SELECT source_ts_ms,value FROM cfbenchmarks_ticks WHERE source_ts_ms>? AND source_ts_ms<=? ORDER BY source_ts_ms",
+            "SELECT source_ts_ms,value FROM cfbenchmarks_ticks WHERE source_ts_ms>=? AND source_ts_ms<? ORDER BY source_ts_ms",
             (int(start_ts_ms), int(end_ts_ms)),
         ).fetchall()
     finally:
@@ -173,7 +177,7 @@ def get_window_average(start_ts_ms: int, end_ts_ms: int, min_samples: int = 1) -
         return {"available": False, "reason": f"Insufficient official benchmark observations ({len(rows)}/{min_samples}).", "sample_count": len(rows)}
     vals = [float(row[1]) for row in rows]
     return {"available": True, "average": sum(vals) / len(vals), "sample_count": len(vals),
-            "window_start_ts_ms_exclusive": int(start_ts_ms), "window_end_ts_ms_inclusive": int(end_ts_ms),
+            "window_start_ts_ms_inclusive": int(start_ts_ms), "window_end_ts_ms_exclusive": int(end_ts_ms),
             "first_source_ts_ms": int(rows[0][0]), "last_source_ts_ms": int(rows[-1][0])}
 
 
