@@ -1,1 +1,1 @@
-Kalshi ETH Professional V3.4.0-alpha1 - Official CF Benchmarks Feed Foundation
+Kalshi ETH Professional V3.5.0 - Settlement-First CF Benchmarks Engine
