@@ -1,20 +1,45 @@
-# Replicate every SQLite journal in the shared application data directory.
-# Render environment variables supply the R2 credentials; no secrets belong here.
 sync-interval: 1s
 snapshot:
   interval: 1h
   retention: 168h
 
 dbs:
-  - dir: /var/data
-    pattern: "*.sqlite3"
-    recursive: true
-    watch: true
+  - path: /var/data/cfbenchmarks_observations.sqlite3
     replica:
       type: s3
       bucket: ${R2_BUCKET}
-      path: kalshi-eth/sqlite
-      endpoint: ${R2_ACCOUNT_ID}.r2.cloudflarestorage.com
+      path: kalshi-eth/sqlite/cfbenchmarks_observations.sqlite3
+      endpoint: ${R2_ENDPOINT_URL}
+      region: auto
+      access-key-id: ${R2_ACCESS_KEY_ID}
+      secret-access-key: ${R2_SECRET_ACCESS_KEY}
+
+  - path: /var/data/kalshi_eth_history.sqlite3
+    replica:
+      type: s3
+      bucket: ${R2_BUCKET}
+      path: kalshi-eth/sqlite/kalshi_eth_history.sqlite3
+      endpoint: ${R2_ENDPOINT_URL}
+      region: auto
+      access-key-id: ${R2_ACCESS_KEY_ID}
+      secret-access-key: ${R2_SECRET_ACCESS_KEY}
+
+  - path: /var/data/kalshi_eth_v7.sqlite3
+    replica:
+      type: s3
+      bucket: ${R2_BUCKET}
+      path: kalshi-eth/sqlite/kalshi_eth_v7.sqlite3
+      endpoint: ${R2_ENDPOINT_URL}
+      region: auto
+      access-key-id: ${R2_ACCESS_KEY_ID}
+      secret-access-key: ${R2_SECRET_ACCESS_KEY}
+
+  - path: /var/data/kalshi_eth_v8.sqlite3
+    replica:
+      type: s3
+      bucket: ${R2_BUCKET}
+      path: kalshi-eth/sqlite/kalshi_eth_v8.sqlite3
+      endpoint: ${R2_ENDPOINT_URL}
       region: auto
       access-key-id: ${R2_ACCESS_KEY_ID}
       secret-access-key: ${R2_SECRET_ACCESS_KEY}

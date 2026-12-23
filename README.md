@@ -100,7 +100,7 @@ The existing Render environment should be retained. Relevant settings include:
 - `KALSHI_PRIVATE_KEY_PEM` — backend private key PEM contents.
 - `KALSHI_DATA_DIR=/var/data` — shared application data directory, replicated to R2 by Litestream.
 - `AUTO_TRAIN_OFFICIAL_SETTLEMENT_MODEL=true` — enables official model training after the 250-label minimum.
-- `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` — private Cloudflare R2 backup credentials for the backend.
+- `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_ENDPOINT_URL` — private Cloudflare R2 backup settings for the backend. Set the endpoint to `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`.
 - `AUTO_TRAIN_SETTLEMENT_MODEL=false` — disables the retired Binance-proxy settlement learner.
 - `CFB_STALE_SECONDS=8` — maximum accepted age for live official benchmark ticks.
 - `SCANNER_CACHE_SECONDS=20` — bounded scanner cache.
