@@ -1,1 +1,2 @@
-Kalshi ETH Professional V3.5.0 - Settlement-First CF Benchmarks Engine
+Kalshi ETH Professional V3.6.0 - R2 + Litestream Durable Storage
+V3.6 — Cloudflare R2 + Litestream durable SQLite replication and model artifact backup

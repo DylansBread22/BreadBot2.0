@@ -26,17 +26,54 @@ The KXETH15M contract is not simply “will Binance ETH be higher in 15 minutes?
 
 A blank official P(YES) is intentional while the model is collecting data, the opening window is incomplete, the feed is stale, or validation has not passed. This is safer than presenting an unrelated probability as a settlement forecast.
 
-## Render deployment and data preservation
+## Render deployment and durable storage (V3.6)
 
-1. Keep the existing frontend and backend Render services and their public URLs.
-2. Keep the existing `DATABASE_URL` and managed PostgreSQL database unchanged. Do not replace it with the ZIP's local SQLite file.
-3. Keep the existing `APP_SECRET`, frontend URL, CORS settings, and account settings unchanged. Do not rotate secrets as part of this code upgrade.
-4. Keep the backend persistent disk mounted at `/var/data` and `KALSHI_DATA_DIR=/var/data`. The official CF tick journal, official settlement feature journal, model artifact, and existing model snapshots use persistent storage.
-5. Keep `KALSHI_API_KEY_ID` and `KALSHI_PRIVATE_KEY_PEM` configured only in the **backend** Render environment. They are not needed in GitHub or the frontend. Use read-only API permissions; this build has no order-placement feature.
-6. Set `AUTO_TRAIN_OFFICIAL_SETTLEMENT_MODEL=true`. Set the legacy `AUTO_TRAIN_SETTLEMENT_MODEL=false` to avoid spending resources on the retired proxy settlement learner. Existing legacy model artifacts are left untouched but are not used for official P(YES).
-7. Keep `ALLOW_PUBLIC_REGISTRATION=false` during private testing. Keep the existing database service and persistent disk; do not upload or overwrite runtime database files from this ZIP.
-8. Deploy the code to the same GitHub repository and let both Render services rebuild. Do not change service start commands or frontend/backend URLs unless your current deployment already requires it.
-9. After deploy, confirm `/health`, sign in, and inspect the CF Benchmarks panel. `LIVE` means fresh official index ticks are arriving; it does not by itself mean the settlement model is trained.
+V3.6 uses Cloudflare R2 + Litestream because Render free web services do not provide a persistent disk. The application keeps its SQLite journals in `/var/data`; Litestream restores missing databases from R2 before Uvicorn starts and continuously replicates changes. SQLite replication is near-real-time, so an abrupt infrastructure failure can still lose the small amount of data written since the last successful sync.
+
+**Important free-Render limitation:** durable storage does not keep the collector running. Render free web services spin down after 15 minutes without inbound traffic, and the CF Benchmarks opening window must be observed live. If the backend is asleep during a market's opening minute, that market is correctly excluded from the official training set. Keep the backend receiving inbound traffic while collecting, or move to an always-on compute option if uninterrupted collection becomes necessary. Render includes 750 free instance hours per workspace per month, so keeping one service awake continuously uses nearly all of that allowance.
+
+### One-time Cloudflare setup
+
+1. In Cloudflare, open **R2 Object Storage** and create a private bucket (for example `kalshi-eth-data`).
+2. Create an R2 API token restricted to that bucket with **Object Read & Write** permissions.
+3. Save the Account ID, bucket name, Access Key ID, and Secret Access Key. The secret is shown only once.
+
+### Render backend environment
+
+Keep your existing `DATABASE_URL`, `APP_SECRET`, CORS/frontend settings, Kalshi API credentials, and Discord settings unchanged. Add these four variables to the **backend** service only:
+
+- `R2_ACCOUNT_ID` — Cloudflare account ID.
+- `R2_BUCKET` — exact bucket name created above.
+- `R2_ACCESS_KEY_ID` — R2 Access Key ID.
+- `R2_SECRET_ACCESS_KEY` — R2 Secret Access Key.
+
+Keep or set:
+
+- `KALSHI_DATA_DIR=/var/data`
+- `AUTO_TRAIN_OFFICIAL_SETTLEMENT_MODEL=true`
+- `AUTO_TRAIN_SETTLEMENT_MODEL=false`
+- `CFB_STALE_SECONDS=8`
+
+The container entrypoint fixes the official CF tick DB, official settlement history DB, official model artifact, and prediction snapshot paths under `/var/data`. Litestream watches all `*.sqlite3` files there, including the CF tick journal, settlement history, V7, and V8 journals. The official settlement model and prediction snapshot are also copied to R2 as separate artifacts.
+
+### Deploy safely
+
+1. Create the R2 bucket and token first.
+2. Add the four R2 variables to the Render **backend** environment. Never put these credentials in GitHub, frontend variables, or screenshots.
+3. Push this V3.6 ZIP's contents to the same GitHub repository used by the backend. Preserve the existing frontend service and its settings.
+4. Confirm the backend is configured to build from `Dockerfile.backend` at the repository root. The Dockerfile now starts Litestream as the supervisor for Uvicorn; do not override the start command with a direct `uvicorn` command.
+5. Deploy the backend. Confirm `/health` and sign-in work, then check the dashboard's CF Benchmarks panel for fresh ticks and the settlement counter increasing from `0/250`.
+6. Do not remove the R2 bucket or rotate its credentials without updating Render.
+
+### Recovery behavior
+
+On a restart, Litestream restores each missing SQLite journal from R2 before the API process starts, then resumes replication. The official model artifact is downloaded from R2 if it is absent locally. If R2 credentials are missing or invalid, the container intentionally refuses to start rather than silently collecting data on Render's temporary filesystem.
+
+After the first successful deploy, verify that the R2 bucket contains Litestream database objects and the `kalshi-eth/artifacts` prefix after the prediction snapshot is written. A later controlled restart is the recovery test: the app should come back with the same settlement count and history summary. Do not intentionally delete live database files to test this.
+
+### Free-tier note
+
+Cloudflare R2 has a free monthly allowance, but usage can exceed it. Check the R2 usage/billing page periodically. Litestream's one-second sync interval minimizes the usual data-loss window but does not guarantee zero loss during an abrupt crash.
 
 ## Official settlement learning lifecycle
 
@@ -61,8 +98,9 @@ The existing Render environment should be retained. Relevant settings include:
 
 - `KALSHI_API_KEY_ID` — backend Kalshi API key ID.
 - `KALSHI_PRIVATE_KEY_PEM` — backend private key PEM contents.
-- `KALSHI_DATA_DIR=/var/data` — backend persistent disk mount.
+- `KALSHI_DATA_DIR=/var/data` — shared application data directory, replicated to R2 by Litestream.
 - `AUTO_TRAIN_OFFICIAL_SETTLEMENT_MODEL=true` — enables official model training after the 250-label minimum.
+- `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` — private Cloudflare R2 backup credentials for the backend.
 - `AUTO_TRAIN_SETTLEMENT_MODEL=false` — disables the retired Binance-proxy settlement learner.
 - `CFB_STALE_SECONDS=8` — maximum accepted age for live official benchmark ticks.
 - `SCANNER_CACHE_SECONDS=20` — bounded scanner cache.
