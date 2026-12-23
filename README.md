@@ -1,10 +1,10 @@
-# Kalshi ETH Professional V3.6.1 — Kalshi-first settlement terminal
+# Kalshi ETH Professional V3.6.2 — Kalshi-first settlement terminal
 
-V3.6.1 preserves the V3 web dashboard, account login, paper-trade journal, Binance-based ETH directional model, charting, market scanner, and read-only Kalshi CF Benchmarks connection. It adds a separate settlement-first KXETH15M model that is trained only from official CF Benchmarks ETHUSD_RTI features and official Kalshi YES/NO outcomes.
+V3.6.2 preserves the V3.6.1 prediction logic and V3 web dashboard, account login, paper-trade journal, Binance-based ETH directional model, charting, market scanner, and read-only Kalshi CF Benchmarks connection. It adds a separate settlement-first KXETH15M model that is trained only from official CF Benchmarks ETHUSD_RTI features and official Kalshi YES/NO outcomes.
 
 **Research and paper trading only. This build does not place live Kalshi orders. No model guarantees accuracy or profitability.**
 
-## V3.6.1 Kalshi-first primary prediction
+## V3.6.2 Kalshi-first primary prediction
 
 - Implements the KXETH15M contract comparison: the simple average of ETHUSD_RTI over the 60 seconds before the market closes is compared with the simple average over the 60 seconds before it opens. YES is the outcome when the closing average is greater than or equal to the opening average.
 - Computes the opening benchmark average only from recorded official CF Benchmarks observations in the exact `(open - 60 seconds, open]` interval. A minimum of 45 observations is required; missing or incomplete windows remain unavailable.
@@ -62,7 +62,7 @@ Keep or set:
 - `AUTO_TRAIN_SETTLEMENT_MODEL=false`
 - `CFB_STALE_SECONDS=8`
 
-The container entrypoint fixes the official CF tick DB, official settlement history DB, official model artifact, and prediction snapshot paths under `/var/data`. Litestream watches all `*.sqlite3` files there, including the CF tick journal, settlement history, V7, and V8 journals. The official settlement model and prediction snapshot are also copied to R2 as separate artifacts.
+The container entrypoint fixes the official CF tick DB, official settlement history DB, official model artifact, and prediction snapshot paths under `/var/data`. The recovery bootstrap builds a Litestream config containing only databases that restored and passed integrity checks. The official settlement model and prediction snapshot are also copied to R2 as separate artifacts.
 
 ### Deploy safely
 
@@ -73,11 +73,17 @@ The container entrypoint fixes the official CF tick DB, official settlement hist
 5. Deploy the backend. Confirm `/health` and sign-in work, then check the dashboard's CF Benchmarks panel for fresh ticks and the settlement counter increasing from `0/250`.
 6. Do not remove the R2 bucket or rotate its credentials without updating Render.
 
-### Recovery behavior
+### Recovery behavior (V3.6.2)
 
-On a restart, Litestream restores each missing SQLite journal from R2 before the API process starts, then resumes replication. The official model artifact is downloaded from R2 if it is absent locally. If R2 credentials are missing or invalid, the container intentionally refuses to start rather than silently collecting data on Render's temporary filesystem.
+The backend now restores and integrity-checks the four SQLite databases independently before starting the API:
 
-After the first successful deploy, verify that the R2 bucket contains Litestream database objects and the `kalshi-eth/artifacts` prefix after the prediction snapshot is written. A later controlled restart is the recovery test: the app should come back with the same settlement count and history summary. Do not intentionally delete live database files to test this.
+- `kalshi_eth_history.sqlite3` is critical because it contains settled-market outcomes and official settlement feature snapshots. If it cannot be restored and pass SQLite's quick integrity check, startup stops. The backend will not silently replace this history with an empty database.
+- `cfbenchmarks_observations.sqlite3`, `kalshi_eth_v7.sqlite3`, and `kalshi_eth_v8.sqlite3` are handled independently. If one of these optional replicas fails to restore or fails integrity checking, any partial local file is moved into `/var/data/recovery-quarantine/`, a local compatibility database is created, and that database is excluded from the active Litestream replication configuration.
+- Excluding a failed optional database is deliberate: its original R2 objects are not deleted, rewritten, or replaced by an empty database. An isolated database is local-only and is not durable on Render's free tier until its R2 replica is repaired and replication is re-enabled.
+- A status record is written to `/var/data/recovery_status.json`, and Render logs identify restored, verified, or isolated databases.
+- If R2 credentials or connectivity prevent the critical history database from being restored, the service remains stopped rather than starting with apparently empty training history.
+
+The official model artifact is still restored separately from R2 when absent locally. Do not delete or rename R2 objects or local database files as a recovery test. After deployment, verify `/health`, then inspect the Render startup logs for `RESTORED/VERIFIED` and the active replica list. If the CF observations replica is isolated, the app may start and collect new official ticks locally, but those new ticks will not persist across a Render restart until the replica is repaired.
 
 ### Free-tier note
 

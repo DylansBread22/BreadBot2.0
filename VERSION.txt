@@ -1,2 +1,2 @@
-Kalshi ETH Professional V3.6.1 - Kalshi-first settlement prediction
-V3.6.1 - Primary headline call is official Kalshi YES/NO; Binance is supporting context only.
+Kalshi ETH Professional V3.6.2 - Kalshi-first settlement prediction + safe replica recovery
+V3.6.2 - Preserves V3.6.1 prediction logic; adds independent SQLite restore, integrity checks, and non-destructive isolation of failed optional replicas.
