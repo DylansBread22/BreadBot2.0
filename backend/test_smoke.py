@@ -157,3 +157,23 @@ def test_official_features_require_complete_opening_window(monkeypatch):
     result = official.build_official_features({"ticker":"KXETH15M-test", "close_time":"2026-12-21T15:15:00Z", "open_time":"2026-12-21T15:00:00Z"}, now_ms=1797865500000)
     assert result["available"] is False
     assert "opening 60-second" in result["reason"]
+
+
+
+def test_primary_prediction_waits_without_validated_official_settlement_probability():
+    from main import primary_settlement_call
+    result = primary_settlement_call(None, 87)
+    assert result['direction'] == 'WAIT'
+    assert result['probability'] is None
+    assert '87/250' in result['reason']
+    assert 'Binance is supporting context only' in result['reason']
+
+
+def test_primary_prediction_uses_official_yes_no_probability():
+    from main import primary_settlement_call
+    yes = primary_settlement_call(0.73, 250)
+    no = primary_settlement_call(0.31, 250)
+    assert yes['direction'] == 'YES'
+    assert round(yes['probability'], 2) == 0.73
+    assert no['direction'] == 'NO'
+    assert round(no['probability'], 2) == 0.69

@@ -133,6 +133,26 @@ def clean(v):
         except Exception:pass
     return v
 
+def primary_settlement_call(p_yes, labeled_count):
+    """Return the primary YES/NO call without ever falling back to Binance."""
+    if p_yes is None or not np.isfinite(float(p_yes)):
+        return {
+            'direction': 'WAIT',
+            'probability': None,
+            'reason': (f"Official settlement model is not validated yet "
+                       f"({int(labeled_count)}/250 eligible settled markets). "
+                       "Binance is supporting context only."),
+        }
+    probability_yes = float(np.clip(float(p_yes), 0.0, 1.0))
+    direction = 'YES' if probability_yes >= 0.5 else 'NO'
+    return {
+        'direction': direction,
+        'probability': probability_yes if direction == 'YES' else 1.0-probability_yes,
+        'reason': (f"Validated official CF Benchmarks model estimates "
+                   f"P(YES)={probability_yes:.1%}; primary call is {direction}."),
+    }
+
+
 def make_snapshot():
     background=get_prediction_snapshot()
     fitted=background.get('snapshot')
@@ -235,16 +255,24 @@ def make_snapshot():
     # The displayed trade gate must never authorize a Kalshi contract from the
     # Binance directional proxy alone. Require the validated official model,
     # scanner EV/liquidity checks, and the existing entry-timing gates.
+    # Kalshi settlement YES/NO is the primary call; Binance is never a fallback.
+    eth_directional_proxy = combined.get('directional_prediction')
+    primary_call = primary_settlement_call(p_yes, labeled_count)
+    primary_direction = primary_call['direction']
+    primary_probability = primary_call['probability']
+    primary_reason = primary_call['reason']
     if p_yes is None:
-        combined['trade_status']='WAIT'
+        combined['trade_status'] = 'WAIT'
         combined.setdefault('trade_wait_reasons', []).append(
-            'Official CF settlement probability is unavailable; directional proxy is informational only.')
+            'Official CF settlement probability is unavailable; no Binance fallback is permitted.')
     elif not primary_scan or primary_scan.get('candidate') not in ('YES','NO'):
-        combined['trade_status']='WAIT'
+        combined['trade_status'] = 'WAIT'
         reason=(primary_scan or {}).get('reasons') or 'Official settlement scanner has no validated candidate.'
         combined.setdefault('trade_wait_reasons', []).append(str(reason))
     elif combined.get('trade_status') == 'DIRECTION CONFIRMED':
         combined['trade_status']=f"PAPER CANDIDATE: {primary_scan['candidate']}"
+    combined['binance_proxy_direction'] = eth_directional_proxy
+    combined['probability_label'] = 'Binance supporting signal only — not the primary Kalshi prediction'
     # Keep the full completed candle series for the frontend chart; no indicator calculations are rewritten.
     chart=candles.tail(240).copy()
     cols=[c for c in ['open_time','open','high','low','close','volume','ema9','ema21','ema50','ema200','bb_upper','bb_mid','bb_lower','macd','macd_signal','macd_hist','rsi','vwap'] if c in chart.columns]
@@ -261,12 +289,19 @@ def make_snapshot():
             chart_timeframes[label]=[]
     settlement_feed = get_feed_snapshot()
     return clean({'settlement_feed': settlement_feed,
-      'direction':combined.get('directional_prediction'),'direction_probability':combined.get('direction_probability'),
+      'direction':primary_direction,'direction_probability':primary_probability,
+      'primary_prediction_type':'KALSHI_SETTLEMENT_YES_NO',
+      'primary_prediction_source':'OFFICIAL_CF_SETTLEMENT_MODEL' if p_yes is not None else 'COLLECTING_OFFICIAL_SETTLEMENT_DATA',
+      'primary_prediction_reason':primary_reason,
+      'eth_directional_proxy':eth_directional_proxy,
+      'binance_proxy_probability':three.get('p_up') if eth_directional_proxy == 'UP' else three.get('p_down') if eth_directional_proxy == 'DOWN' else three.get('p_flat'),
       'p_up':three.get('p_up'),'p_down':three.get('p_down'),'p_flat':three.get('p_flat'),'three_class':three,
-      'direction_source':resolved.get('source'),'direction_reason':resolved.get('reason'),
-      'directional_margin':resolved.get('directional_margin'),
+      'direction_source':'Official CF Benchmarks settlement model' if p_yes is not None else 'Awaiting validated official settlement model',
+      'direction_reason':primary_reason,
+      'directional_margin':abs(float(p_yes)-0.5)*2 if p_yes is not None else None,
       'trade_status':combined.get('trade_status'),'trade_wait_reasons':combined.get('trade_wait_reasons',[]),
       'combined':combined,'model':model,'market':market,'orderbook':ob,'kalshi_p_yes':p_yes,
+      'kalshi_p_no':(1.0-float(p_yes)) if p_yes is not None else None,
       'kalshi_yes_percent':ob.get('yes_ask'),'kalshi_no_percent':ob.get('no_ask'),
       'target_price':target,'support':levels.get('support'),'resistance':levels.get('resistance'),
       'regime':regime,'timeframes':tfs,'flow':flow_intel,'timing':timing,'flip':flip,
