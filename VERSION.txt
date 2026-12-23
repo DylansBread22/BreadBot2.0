@@ -1,2 +1,2 @@
-Kalshi ETH Professional V3.6.0 - R2 + Litestream Durable Storage
-V3.6 — Cloudflare R2 + Litestream durable SQLite replication and model artifact backup
+Kalshi ETH Professional V3.6.1 - Kalshi-first settlement prediction
+V3.6.1 - Primary headline call is official Kalshi YES/NO; Binance is supporting context only.

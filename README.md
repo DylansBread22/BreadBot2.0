@@ -1,10 +1,10 @@
-# Kalshi ETH Professional V3.5 — settlement-first research terminal
+# Kalshi ETH Professional V3.6.1 — Kalshi-first settlement terminal
 
-V3.5 preserves the V3 web dashboard, account login, paper-trade journal, Binance-based ETH directional model, charting, market scanner, and read-only Kalshi CF Benchmarks connection. It adds a separate settlement-first KXETH15M model that is trained only from official CF Benchmarks ETHUSD_RTI features and official Kalshi YES/NO outcomes.
+V3.6.1 preserves the V3 web dashboard, account login, paper-trade journal, Binance-based ETH directional model, charting, market scanner, and read-only Kalshi CF Benchmarks connection. It adds a separate settlement-first KXETH15M model that is trained only from official CF Benchmarks ETHUSD_RTI features and official Kalshi YES/NO outcomes.
 
 **Research and paper trading only. This build does not place live Kalshi orders. No model guarantees accuracy or profitability.**
 
-## V3.5 settlement-first changes
+## V3.6.1 Kalshi-first primary prediction
 
 - Implements the KXETH15M contract comparison: the simple average of ETHUSD_RTI over the 60 seconds before the market closes is compared with the simple average over the 60 seconds before it opens. YES is the outcome when the closing average is greater than or equal to the opening average.
 - Computes the opening benchmark average only from recorded official CF Benchmarks observations in the exact `(open - 60 seconds, open]` interval. A minimum of 45 observations is required; missing or incomplete windows remain unavailable.
@@ -16,11 +16,19 @@ V3.5 preserves the V3 web dashboard, account login, paper-trade journal, Binance
 - The scanner returns NO TRADE while official settlement probability is unavailable. It does not substitute ETH P(UP), a YES ask, or an unvalidated legacy model.
 - Adds opening-average and return-from-open diagnostics to the existing CF Benchmarks panel.
 
+ 
+- The headline prediction is now a Kalshi contract settlement call: YES, NO, or WAIT.
+- The headline YES/NO probability comes only from the validated official CF Benchmarks settlement model.
+- Before that model passes the 250-market minimum and chronological validation, the headline deliberately displays WAIT / collecting data. Binance probabilities are never substituted.
+- Binance UP/DOWN/FLAT, technical indicators, and multi-timeframe readings remain visible as secondary supporting/challenge signals. They can contribute to a conservative trade gate but cannot overwrite the primary YES/NO settlement call.
+- The dashboard labels Binance probabilities as Binance proxy values and separates them from official Kalshi settlement P(YES)/P(NO).
+
 ## Important interpretation
 
 The KXETH15M contract is not simply “will Binance ETH be higher in 15 minutes?” It compares two official CF Benchmarks ETHUSD_RTI one-minute averages: one immediately before opening and one immediately before closing. The exact market rules control. The live dashboard therefore shows separate quantities:
 
-- **ETH directional proxy:** the existing Binance candle model's UP/DOWN/FLAT estimate.
+- **Primary Kalshi settlement prediction:** YES/NO from the validated official CF Benchmarks settlement model, or WAIT while unavailable.
+- **ETH directional proxy:** the existing Binance candle model's UP/DOWN/FLAT estimate, shown only as supporting context.
 - **Official settlement P(YES):** available only after the official CF-feature model has enough settled training history and passes locked chronological validation.
 - **Kalshi YES/NO asks:** executable market quotes, not model forecasts.
 
