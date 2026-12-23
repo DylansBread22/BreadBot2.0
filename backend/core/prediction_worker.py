@@ -14,6 +14,7 @@ import joblib
 
 from engine import DATA_DIR, get_eth_history, train_and_evaluate, multi_timeframe_summary, make_features
 from v8_features import three_class_prediction
+from core.r2_artifacts import backup_artifact, restore_artifact
 
 _LOCK = threading.RLock()
 _WAKE = threading.Event()
@@ -31,6 +32,8 @@ _SNAPSHOT_MAX_AGE_SECONDS = max(300, int(os.getenv("SNAPSHOT_MAX_AGE_SECONDS", "
 def _load_cached_snapshot() -> None:
     """Restore a recent last-good model snapshot for fast dashboard warm start."""
     try:
+        if not _SNAPSHOT_PATH.is_file():
+            restore_artifact(_SNAPSHOT_PATH)
         if not _SNAPSHOT_PATH.is_file():
             return
         payload = joblib.load(_SNAPSHOT_PATH)
@@ -57,6 +60,7 @@ def _persist_snapshot(snapshot: dict[str, Any]) -> None:
         tmp = _SNAPSHOT_PATH.with_suffix(_SNAPSHOT_PATH.suffix + ".tmp")
         joblib.dump({"saved_at": time.time(), "snapshot": snapshot}, tmp, compress=3)
         os.replace(tmp, _SNAPSHOT_PATH)
+        backup_artifact(_SNAPSHOT_PATH)
     except Exception as exc:
         with _LOCK:
             _STATE["last_error"] = f"Snapshot cache write failed: {type(exc).__name__}: {str(exc)[:180]}"

@@ -16,6 +16,7 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, balanced_accuracy_score, brier_score_loss, log_loss
 from core.kalshi_settlement_feed import DB_PATH as FEED_DB_PATH, get_window_average
+from core.r2_artifacts import backup_artifact, restore_artifact
 
 DATA_DIR = Path(os.getenv("KALSHI_DATA_DIR", str(Path(__file__).resolve().parent)))
 HISTORY_DB = Path(os.getenv("KALSHI_HISTORY_DB", str(DATA_DIR / "kalshi_eth_history.sqlite3")))
@@ -178,6 +179,8 @@ def official_history_summary():
 
 def load_official_model():
     if not MODEL_PATH.exists():
+        restore_artifact(MODEL_PATH)
+    if not MODEL_PATH.exists():
         return None
     try:
         bundle = joblib.load(MODEL_PATH)
@@ -273,4 +276,7 @@ def train_official_model(min_markets=250):
     tmp = MODEL_PATH.with_suffix(MODEL_PATH.suffix + ".tmp")
     joblib.dump(bundle, tmp)
     os.replace(tmp, MODEL_PATH)
+    # Upload only after the atomic local replacement has completed.
+    if not backup_artifact(MODEL_PATH):
+        raise RuntimeError("Official model was written locally but its R2 backup failed; check R2 credentials and bucket permissions before relying on this model.")
     return {k: v for k, v in bundle.items() if k not in ("model", "calibrator")}
